@@ -1,0 +1,157 @@
+# Using kitecut
+
+A walk through one session, from a folder of GoPro clips to finished videos.
+
+## 1. Before you start
+
+- Record with GPS on. kitecut reads the GoPro's own telemetry track; without a GPS fix it cannot
+  find jumps or line up a jump log.
+- Put the clips of one trip in one folder. Clips from several days can share a folder.
+- Optional: a jump log CSV (see [Jump log](#jump-log)).
+- Optional: the `claude` CLI, logged in, for the Haiku step.
+
+```bash
+uv sync
+```
+
+## 2. Analyze
+
+```bash
+uv run kitecut analyze "/path/to/clips" --out out/trip --jumps jumps.csv
+```
+
+| Flag | Meaning |
+|---|---|
+| `--out DIR` | Where everything is written. Default: `out/<clips folder name>`. |
+| `--jumps FILE` | Jump log CSV. Without it, jumps come from GoPro GPS only. |
+| `--no-vision` | Skip frame extraction and Haiku. Sensors and jump log only; takes seconds. |
+| `--pre`, `--post` | Seconds kept before and after each event. Default 3 and 4. |
+| `--merge-gap` | Segments closer than this are joined. Default 3. |
+
+How long it takes: telemetry is a few seconds per clip. Frame extraction is about 1 minute per
+30 minutes of 4K footage. Haiku was about 11 minutes for 30 minutes of footage (306 calls, four at
+a time). Every Haiku result is cached, so an interrupted run resumes and a second run takes
+seconds.
+
+### What lands in the output folder
+
+| Path | What it is | Edit it? |
+|---|---|---|
+| `labels.csv` | One row per detected event. The source of truth for cuts. | Yes |
+| `segments.json` | The cut list built from `labels.csv`. | Possible, but `cut` overwrites it |
+| `clips.json` | Clip durations, UTC start times, and the source folder. | No |
+| `candidates/<clip>_<time>_<kind>/` | A contact sheet per event, for reviewing. | No |
+| `sheets/` | The 1 fps contact sheets Haiku saw. | No |
+| `frames/`, `haiku/` | Caches. Delete to force a redo. | No |
+
+## 3. Review and rate (optional)
+
+Open `labels.csv` in a spreadsheet or text editor.
+
+| Column | Meaning |
+|---|---|
+| `clip`, `t0`, `t1` | Which clip, and the event's start and end in seconds |
+| `kind` | See the table below |
+| `rating` | 0 = drop, 1 = ok, 2 = good, 3 = best. The only column you normally change. |
+| `source` | `sensor`, `surfr`, `haiku`, or `user` for rows you add |
+| `utc` | GPS time of `t0` |
+| `note` | Details. For jumps it holds the height and airtime that get burned into the video. |
+
+| Kind | Found by | Default rating |
+|---|---|---|
+| `jump_self` | Jump log, camera within 15 m of the watch | 1 under 3 m, 2 under 6 m, 3 above |
+| `jump_other` | Jump log with camera farther away, or Haiku | 1 (log) or 2 (Haiku) |
+| `air` | GoPro GPS altitude bump | by height, same scale |
+| `impact` | Accelerometer above 4 g | 1 |
+| `face` | GoPro face detection, or Haiku | 1 |
+| `talking_to_camera` | Haiku | 2 |
+| `crash` | Haiku, kept only with an impact within 2 s | 2, otherwise 0 |
+| `stopped` | GPS speed under 1.5 m/s | 0 (context only) |
+
+To add something kitecut missed, add a row with the clip name, times, a kind, a rating and
+`user` as the source. To change the numbers shown on a jump, edit its `note`, keeping the form
+`height 7.4 m airtime 6.0 s`.
+
+Then rebuild the cut list:
+
+```bash
+uv run kitecut cut out/trip/labels.csv
+```
+
+| Flag | Meaning |
+|---|---|
+| `--kinds KIND ...` | Build the cut from these kinds only. |
+| `-o FILE` | Write to another segments file instead of `segments.json`. |
+| `--pre`, `--post`, `--merge-gap` | As for `analyze`. |
+
+`cut` never calls ffmpeg or Haiku. It is instant, so iterate freely.
+
+## 4. Render
+
+```bash
+uv run kitecut render out/trip/segments.json --min-rating 2
+```
+
+| Flag | Meaning |
+|---|---|
+| `-o FILE` | Output video. Default: `highlight.mp4` next to the segments file. |
+| `--min-rating N` | Keep segments rated N or higher. Default 1. |
+| `--reencode` | Frame-exact cuts. About realtime on Apple silicon. |
+| `--labels` | Burn each jump's height and airtime into the picture. Implies `--reencode`. |
+
+Without `--reencode` the video is stream-copied: lossless and finished in seconds, but each
+segment starts up to 1 second early because cuts can only begin on a keyframe.
+
+Labels: a jump from the log shows `7.4 m  6.0 s`. A jump found only by GoPro GPS shows `~6.3 m`,
+because that height is an estimate and airtime is not measured.
+
+## Recipes
+
+**Biggest jumps only, labelled**
+
+```bash
+uv run kitecut render out/trip/segments.json --min-rating 3 --labels -o out/trip/best.mp4
+```
+
+**First-person and third-person as separate videos**
+
+```bash
+uv run kitecut cut out/trip/labels.csv --kinds jump_self air impact face talking_to_camera crash -o out/trip/segments_first_person.json
+uv run kitecut cut out/trip/labels.csv --kinds jump_other -o out/trip/segments_third_person.json
+uv run kitecut render out/trip/segments_third_person.json --labels -o out/trip/third_person.mp4
+```
+
+**No jump log, no Claude**
+
+```bash
+uv run kitecut analyze "/path/to/clips" --out out/trip --no-vision
+uv run kitecut render out/trip/segments.json --min-rating 2 --labels
+```
+
+## Jump log
+
+A CSV whose first three columns are:
+
+```
+utc_time,height_m,airtime_s
+2026-11-28T17:24:13Z,6.2,5.8
+```
+
+- `utc_time` is the takeoff moment, ISO 8601, UTC.
+- Optional `takeoff_lat` and `takeoff_lon` columns let kitecut tell whether the camera was on the
+  person who jumped. Without them every logged jump counts as the camera carrier's.
+- Other columns are ignored.
+
+kitecut does not create this file. The one used during development came from the Surfr app's
+data in Garmin FIT files, extracted by a separate script.
+
+## Known limits
+
+- Tested on one camera model (HERO13 Black) and three days of footage.
+- Jumps under about 2 m are not detected from GPS.
+- A jump in the first or last 10 seconds of a clip is measured against a one-sided baseline and
+  its height can be off.
+- Haiku sees one frame per second at reduced size. A rider far from the camera is a few pixels
+  tall; expect misses and false alarms in `jump_other`.
+- Burned-in labels need the font at `/System/Library/Fonts/Supplemental/Arial Bold.ttf` (macOS).
+- The re-encode bitrate (60 Mbps HEVC) is a starting value, not tuned.

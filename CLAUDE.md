@@ -1,0 +1,97 @@
+# kitecut — guide for coding agents
+
+Read this before changing anything. User-facing documentation is in `README.md` and
+`docs/USAGE.md`; this file is about where things live and how to work here.
+
+## What goes where
+
+```
+kitecut/
+  types.py       THE CONTRACT. Dataclasses, file schemas, every module's entry-point signature,
+                 event kinds, default ratings, jump_rating(). Read it first.
+  telemetry.py   GoPro GPMF track -> ClipTelemetry (accelerometer, GPS, face). No detection logic.
+  events.py      Sensor detectors: impact, air, face, stopped. Thresholds are constants at the top.
+  surfr.py       Jump log CSV -> events. Decides first person vs third person by camera distance.
+  frames.py      1 fps keyframe extraction and contact sheets. Caches under the output folder.
+  classify.py    Haiku via the `claude` CLI, one sheet per call, cached per sheet.
+  segments.py    Events -> padded, merged segments. labels.csv and segments.json I/O. Fusion rules
+                 (ignored Haiku labels, crash confirmation, jump label overlays).
+  render.py      ffmpeg cut + concat. Stream copy, re-encode, burned-in labels.
+  cli.py         analyze / cut / render. Orchestration only: no detection or cutting logic here.
+  audio.py       Per-second loudness and wind-band energy. NOT wired into the pipeline yet.
+tests/           One test file per module. conftest.py builds synthetic ClipTelemetry.
+docs/USAGE.md    User guide.
+out/             All generated output. Git-ignored.
+sessions/        Personal jump logs and Garmin FIT files. Git-ignored. Never commit.
+```
+
+Data flows one way:
+
+```
+clips -> telemetry -> events ─┐
+jump log -> surfr ────────────┼-> labels.csv -> segments -> segments.json -> render -> mp4
+clips -> frames -> classify ──┘        ^ the user edits this file
+```
+
+## Rules
+
+1. **Source footage is read-only.** Never write next to the clips. Everything goes under `--out`.
+2. **`types.py` is the contract.** If a change needs a new field or signature, change `types.py`
+   first and say so; do not work around it inside one module.
+3. **`labels.csv` belongs to the user.** `analyze` may rewrite it; `cut` and `render` must never
+   modify it. Hand edits win over automatic rules, which is why crash demotion runs in `analyze`
+   and not in `cut`.
+4. **Do not change `classify.PROMPT` or `FRAME_LABELS` casually.** Both are part of the cache key;
+   changing them throws away every cached Haiku result (about 11 minutes per 30 minutes of
+   footage). To stop using a label, filter it downstream, as `segments.UNRELIABLE_LABELS` does.
+5. **Thresholds are named constants at the top of their module**, each with a one-line reason.
+   When you change one, measure before and after on real footage and put the result in the
+   commit message.
+6. **Measure, do not assume.** Several obvious ideas were wrong here: jumps are not free fall
+   (the kite carries the rider, so there is no low-g window), and Haiku cannot see the camera
+   carrier's own jumps in 1 fps stills (1 correct of 20).
+7. **One heavy job at a time.** 4K HEVC decode and encode saturate a laptop. Develop against short
+   clips; run full renders serially.
+8. **Tests say why.** Each test's name or comment states the reason the behaviour matters, and it
+   must fail if that rule changes. Tests never call `claude` and never decode long footage.
+
+## Where to make common changes
+
+| Change | Where |
+|---|---|
+| Detector sensitivity | constants at the top of `events.py` |
+| First/third person distance, rating for filmed jumps | `surfr.py` |
+| Height-to-rating scale | `jump_rating` in `types.py` |
+| Default padding and merging | defaults in `cli.py`, logic in `segments.build` |
+| Which Haiku labels are trusted, crash confirmation | `segments.py` |
+| Label text, timing | `segments.py` (overlay building) |
+| Label look, font, position, encode settings | constants at the top of `render.py` |
+| A new CLI flag | `cli.py`, passing through to an existing library function |
+| A new event kind | `types.py` (kinds, default rating), then the module that emits it |
+
+## Running things
+
+```bash
+uv sync
+uv run pytest                                   # 2 tests skip without real footage
+KITECUT_TEST_CLIPS="/path/to/clips" uv run pytest   # runs the two integration tests
+uv run kitecut analyze "/path/to/clips" --out out/dev --no-vision
+```
+
+The integration tests expect clips named `GX011106.MP4` and `GX011112.MP4` in that folder and skip
+otherwise.
+
+## Working with several agents
+
+The modules were built in parallel by separate agents against `types.py`, and that split still
+works: sensors (`telemetry`, `events`, `surfr`, `audio`), vision (`frames`, `classify`) and cut
+(`segments`, `render`) share no files. `cli.py` depends on all three, so wire it last. Use a small,
+cheap model for batch image inspection and keep it away from design decisions; its frame-level
+answers were approximate and should be spot-checked.
+
+## Not built yet
+
+- Using `audio.py` features in detection.
+- Verifying Haiku `jump_other` calls with denser frames or a crop.
+- Cropping in on a distant rider in third-person shots.
+- Producing the jump log from Garmin FIT files (done by a separate project).

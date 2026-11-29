@@ -6,6 +6,9 @@ Point it at a folder of GoPro clips. It finds jumps, faces, talking-to-camera mo
 riders in the air, writes an editable cut list, and renders a highlight video, optionally with each
 jump's height and airtime burned in.
 
+- [docs/USAGE.md](docs/USAGE.md): full walkthrough, every flag, `labels.csv` columns, recipes
+- [CLAUDE.md](CLAUDE.md): code layout and working rules, for people and coding agents
+
 ## How it finds things
 
 | Signal | Source | Finds |
