@@ -38,6 +38,9 @@ uv run pytest
 ## Usage
 
 ```bash
+# 0. Optional: jump log from the watch (Garmin FIT files recorded with the Surfr app)
+uv run kitecut jumps session1.fit.zip session2.fit.zip -o jumps.csv
+
 # 1. Analyze: writes labels.csv, clips.json, segments.json and review sheets into out/session/
 uv run kitecut analyze "/path/to/clips" --out out/session --jumps jumps.csv
 
@@ -75,8 +78,10 @@ and there is no airtime.
 
 `--jumps` takes a CSV whose first three columns are `utc_time,height_m,airtime_s`, with `utc_time`
 the takeoff moment in ISO 8601 UTC. Optional `takeoff_lat` and `takeoff_lon` columns enable the
-first-person / third-person split. Extra columns are ignored. kitecut does not produce this file: export
-your jumps from your watch app, or write the three columns by hand.
+first-person / third-person split. Extra columns are ignored.
+
+`kitecut jumps` writes this file from Garmin FIT activity files recorded with the Surfr watch app
+(`.fit`, or the `.zip` Garmin Connect exports). You can also write the three columns by hand.
 
 ## What to expect
 

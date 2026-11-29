@@ -12,6 +12,10 @@ Module entry points (signatures other modules and cli.py rely on)
 - events.detect(tel: ClipTelemetry, aud: AudioFeatures | None = None) -> list[Event]   # source="sensor";
                                                               # aud=None: no talking_to_camera events
 - surfr.load_jumps(csv_path: Path) -> list[Jump]
+- surfr.write_jumps(csv_path: Path, jumps: list[Jump]) -> None   # the CSV load_jumps reads back
+- fit.load_jumps(path: Path) -> list[Jump]                     # Surfr developer fields of a Garmin .fit or .zip;
+                                                              # ValueError when not FIT or not Surfr-recorded
+- fit.read_jumps(path: Path) -> tuple[list[Jump], int | None]  # same, plus the session's own jumpcount
 - surfr.to_events(jumps: list[Jump], tels: list[ClipTelemetry]) -> list[Event]   # source="surfr"
 - frames.extract(path: Path, cache_dir: Path, fps: float = 1.0, width: int = 768) -> list[Frame]
 - frames.contact_sheets(frames: list[Frame], out_dir: Path, cols: int = 3, rows: int = 2) -> list[Sheet]
@@ -30,7 +34,7 @@ Module entry points (signatures other modules and cli.py rely on)
 
 File schemas
 - labels.csv   header: clip,t0,t1,kind,rating,source,utc,note     (one Event per row; user edits it)
-- jumps.csv    header: utc_time,height_m,airtime_s                (utc_time = takeoff, ISO 8601 UTC)
+- jumps.csv    header: utc_time,height_m,airtime_s[,takeoff_lat,takeoff_lon]   (utc_time = takeoff, ISO 8601 UTC)
 - segments.json  {"segments": [Segment as dict, ...]}
 """
 

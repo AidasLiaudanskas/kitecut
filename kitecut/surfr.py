@@ -31,6 +31,16 @@ def load_jumps(csv_path: Path) -> list[Jump]:
         ]
 
 
+def write_jumps(csv_path: Path, jumps: list[Jump]) -> None:
+    """Write the jump log that `load_jumps` reads. Missing takeoff position stays an empty cell."""
+    with open(csv_path, "w", newline="") as f:
+        w = csv.writer(f, lineterminator="\n")
+        w.writerow(["utc_time", "height_m", "airtime_s", "takeoff_lat", "takeoff_lon"])
+        for j in jumps:
+            pos = [round(v, 6) if v is not None else "" for v in (j.takeoff_lat, j.takeoff_lon)]
+            w.writerow([j.utc_time, round(j.height_m, 2), round(j.airtime_s, 2), *pos])
+
+
 def _distance_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Equirectangular approximation; fine for the tens of metres compared here."""
     x = np.radians(lon2 - lon1) * np.cos(np.radians((lat1 + lat2) / 2))

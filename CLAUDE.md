@@ -11,7 +11,8 @@ kitecut/
                  event kinds, default ratings, jump_rating(). Read it first.
   telemetry.py   GoPro GPMF track -> ClipTelemetry (accelerometer, GPS, face). No detection logic.
   events.py      Sensor detectors: impact, air, face, stopped, talking (face + audio speech). Thresholds are constants at the top.
-  surfr.py       Jump log CSV -> events. Decides first person vs third person by camera distance.
+  fit.py         Garmin FIT file recorded with the Surfr watch app -> Jump list (`kitecut jumps`).
+  surfr.py       Jump log CSV (read and write) -> events. Decides first person vs third person by camera distance.
   frames.py      1 fps keyframe extraction and contact sheets. Caches under the output folder.
   classify.py    Haiku via the `claude` CLI, one sheet per call, cached per sheet.
   segments.py    Events -> padded, merged segments. labels.csv and segments.json I/O. Fusion rules
@@ -21,7 +22,7 @@ kitecut/
   review.py      Local web server (stdlib, inline HTML/JS). `/` rates events: the only code besides `analyze`
                  that writes labels.csv. `/highlight` picks and orders jumps and talking moments, saves
                  OUT/highlight/pick.json + segments.json, and renders them; it never writes labels.csv.
-  cli.py         analyze / cut / review / render. Orchestration only: no detection or cutting logic here.
+  cli.py         analyze / cut / review / render / jumps. Orchestration only: no detection or cutting logic here.
   audio.py       Per-second loudness, wind-band energy and Silero VAD speech probability (pysilero-vad, no torch).
 tests/           One test file per module. conftest.py builds synthetic ClipTelemetry.
 docs/USAGE.md    User guide.
@@ -35,6 +36,8 @@ Data flows one way:
 clips -> telemetry + audio -> events ─┐
 jump log -> surfr ────────────────────┼-> labels.csv -> segments -> segments.json -> render -> mp4
 clips -> frames -> classify ──────────┘        ^ the user edits this file (by hand or with `review`)
+
+FIT files (Surfr watch app) -> fit -> jumps.csv   (`kitecut jumps`; the jump log above is this file)
 
 labels.csv -> review `/highlight` -> highlight/pick.json -> highlight/segments.json -> render -> mp4
 ```
@@ -68,6 +71,7 @@ labels.csv -> review `/highlight` -> highlight/pick.json -> highlight/segments.j
 | Change | Where |
 |---|---|
 | Detector sensitivity | constants at the top of `events.py` |
+| Reading Surfr jumps out of FIT files, the `jumps` command | `fit.py` (field layout in its docstring); CSV writing in `surfr.write_jumps`; the command in `cli.py` |
 | First/third person distance, rating for filmed jumps | `surfr.py` |
 | Height-to-rating scale | `jump_rating` in `types.py` |
 | Default padding and merging | defaults in `cli.py`, logic in `segments.build` |
@@ -109,7 +113,5 @@ answers were approximate and should be spot-checked.
 - Verifying Haiku `jump_other` calls with denser frames or a crop.
 - A tracker that follows the filmed rider for the whole jump: `track.py` finds them on 20-70% of
   frames and loses them in front of cloud, at the horizon and in sun glare.
-- Producing the jump log from Garmin FIT files (done by a separate project, not in this repo; the
-  CSV format is in `README.md`).
 - Keeping the user's ratings when `analyze` is run again on the same folder.
 - Editing an event's kind or times, or adding an event, from the review page (ratings only today).

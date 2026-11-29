@@ -6,7 +6,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from kitecut import audio, classify, events, frames, render, review, segments, surfr, telemetry
+from kitecut import audio, classify, events, fit, frames, render, review, segments, surfr, telemetry
 from kitecut.types import SEMANTIC_KINDS, SENSOR_KINDS
 
 
@@ -135,6 +135,25 @@ def render_cmd(args) -> None:
     print(f"{result} ({render.probe_duration(result):.1f} s)")
 
 
+def jumps_cmd(args) -> None:
+    merged = {}  # takeoff time -> Jump: exact duplicate takeoffs (overlapping exports) collapse
+    for name in args.fit_files:
+        try:
+            found, count = fit.read_jumps(Path(name))
+        except (ValueError, OSError, ImportError) as err:
+            raise CliError(f"{name}: {err}")
+        note = f" (warning: the file's own jump count is {count})" if count is not None and count != len(found) else ""
+        print(f"{Path(name).name}: {len(found)} jumps{note}")
+        for j in found:
+            merged.setdefault(j.utc_time, j)
+    out = Path(args.output)
+    try:
+        surfr.write_jumps(out, [merged[k] for k in sorted(merged)])
+    except OSError as err:
+        raise CliError(f"{out}: {err}")
+    print(f"{len(merged)} jumps -> {out}")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="kitecut", description="Cut the boring parts out of GoPro kite footage")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -146,6 +165,11 @@ def main(argv=None) -> int:
     a.add_argument("--no-vision", action="store_true")
     _add_cut_args(a)
     a.set_defaults(func=analyze)
+
+    j = sub.add_parser("jumps", help="turn Garmin FIT files recorded with the Surfr app into a jump log CSV")
+    j.add_argument("fit_files", nargs="+", metavar="FIT", help=".fit file or the .zip Garmin Connect exports")
+    j.add_argument("-o", "--output", required=True, help="jump log CSV to write")
+    j.set_defaults(func=jumps_cmd)
 
     c = sub.add_parser("cut", help="rebuild segments.json from an edited labels.csv")
     c.add_argument("labels_csv")

@@ -16,6 +16,9 @@ uv sync
 
 ## 2. Analyze
 
+If you have a Surfr watch recording, make the jump log first (see [Jump log](#jump-log)):
+`uv run kitecut jumps activity.fit.zip -o jumps.csv`.
+
 ```bash
 uv run kitecut analyze "/path/to/clips" --out out/trip --jumps jumps.csv
 ```
@@ -191,8 +194,24 @@ utc_time,height_m,airtime_s
   person who jumped. Without them every logged jump counts as the camera carrier's.
 - Other columns are ignored.
 
-kitecut does not create this file. The one used during development came from the Surfr app's
-data in Garmin FIT files, extracted by a separate script.
+### Making it from the watch
+
+`kitecut jumps` converts Garmin FIT activity files recorded with the Surfr watch app:
+
+```bash
+uv run kitecut jumps session1.fit.zip session2.fit.zip -o jumps.csv
+```
+
+Get the file by exporting the activity's original file from Garmin Connect (it arrives as a `.zip`;
+kitecut reads the `.zip` or the `.fit` as is). It only works for activities recorded with Surfr
+running on the watch, since the jumps are the app's own data; an ordinary Garmin activity is
+refused. Several files are merged into one list sorted by takeoff time, and a jump that appears in
+two files counts once. The command prints one line per file and warns when the number of jumps it
+found differs from the jump count the app stored in that file.
+
+The position written for each jump is the watch wearer's. `kitecut analyze` compares it with the
+camera's GPS: within 15 m the jump is first person (the camera carrier), farther away it is a jump
+being filmed (third person), so wear the watch on the person who jumps.
 
 ## Known limits
 
