@@ -40,7 +40,9 @@ uv run pytest
 # 1. Analyze: writes labels.csv, clips.json, segments.json and review sheets into out/session/
 uv run kitecut analyze "/path/to/clips" --out out/session --jumps jumps.csv
 
-# 2. Optional: edit out/session/labels.csv (rating 0 = drop, 1 = ok, 2 = good, 3 = best), then rebuild
+# 2. Optional: rate events (0 = drop, 1 = ok, 2 = good, 3 = best) in the browser, or edit
+#    out/session/labels.csv by hand, then rebuild
+uv run kitecut review out/session
 uv run kitecut cut out/session/labels.csv
 
 # 3. Render. Stream copy is near-instant; cuts start up to 1 s early (keyframe snap).

@@ -6,7 +6,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from kitecut import classify, events, frames, render, segments, surfr, telemetry
+from kitecut import classify, events, frames, render, review, segments, surfr, telemetry
 from kitecut.types import SEMANTIC_KINDS, SENSOR_KINDS
 
 
@@ -150,6 +150,11 @@ def main(argv=None) -> int:
     r.add_argument("--labels", action="store_true", help="burn jump height/airtime labels into the video (implies --reencode)")
     r.add_argument("--preview", action="store_true", help="fast 1080p review render (implies --reencode)")
     r.set_defaults(func=render_cmd)
+
+    v = sub.add_parser("review", help="rate events in the browser: watch each one, press 0-3")
+    v.add_argument("out_dir")
+    v.add_argument("--port", type=int, default=8765)
+    v.set_defaults(func=lambda args: review.serve(Path(args.out_dir), args.port))
 
     args = ap.parse_args(argv)
     try:

@@ -17,7 +17,8 @@ kitecut/
   segments.py    Events -> padded, merged segments. labels.csv and segments.json I/O. Fusion rules
                  (ignored Haiku labels, crash confirmation, jump label overlays).
   render.py      ffmpeg cut + concat. Stream copy, re-encode, burned-in labels.
-  cli.py         analyze / cut / render. Orchestration only: no detection or cutting logic here.
+  review.py      Local web page for rating events. The only code besides `analyze` that writes labels.csv.
+  cli.py         analyze / cut / review / render. Orchestration only: no detection or cutting logic here.
   audio.py       Per-second loudness and wind-band energy. NOT wired into the pipeline yet.
 tests/           One test file per module. conftest.py builds synthetic ClipTelemetry.
 docs/USAGE.md    User guide.
@@ -38,8 +39,8 @@ clips -> frames -> classify ──┘        ^ the user edits this file
 1. **Source footage is read-only.** Never write next to the clips. Everything goes under `--out`.
 2. **`types.py` is the contract.** If a change needs a new field or signature, change `types.py`
    first and say so; do not work around it inside one module.
-3. **`labels.csv` belongs to the user.** `analyze` may rewrite it; `cut` and `render` must never
-   modify it. Hand edits win over automatic rules, which is why crash demotion runs in `analyze`
+3. **`labels.csv` belongs to the user.** `analyze` may rewrite it and `review` changes
+   one rating per key press, on the user's behalf; `cut` and `render` must never modify it. Hand edits win over automatic rules, which is why crash demotion runs in `analyze`
    and not in `cut`.
 4. **Do not change `classify.PROMPT` or `FRAME_LABELS` casually.** Both are part of the cache key;
    changing them throws away every cached Haiku result (about 11 minutes per 30 minutes of

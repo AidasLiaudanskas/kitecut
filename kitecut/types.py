@@ -20,6 +20,7 @@ Module entry points (signatures other modules and cli.py rely on)
                  pre: float = 3.0, post: float = 4.0, merge_gap: float = 3.0) -> list[Segment]
 - segments.write_labels_csv / read_labels_csv(path)   <-> list[Event]
 - segments.write_segments_json / read_segments_json(path)  <-> list[Segment]
+- review.serve(out_dir: Path, port: int = 8765) -> None      # blocking; rewrites labels.csv ratings
 - render.render(segments: list[Segment], source_dir: Path, out_path: Path,
                 min_rating: int = 1, reencode: bool = False, labels: bool = False,
                 preview: bool = False) -> Path

@@ -46,7 +46,19 @@ seconds.
 
 ## 3. Review and rate (optional)
 
-Open `labels.csv` in a spreadsheet or text editor.
+The quick way is the review page:
+
+```bash
+uv run kitecut review out/trip
+```
+
+Open the printed address (it only listens on your own machine). Each event plays on a loop from
+3 s before to 4 s after. Press `0`-`3` to rate it and move on; `j`/`k` or the arrow keys step
+without rating, space pauses, `r` replays. The chips at the top choose which kinds are listed.
+Every key press is saved to `labels.csv` straight away. The page plays the original clips, so it
+needs a browser that decodes HEVC (Safari does; Chrome does on Apple silicon).
+
+Or open `labels.csv` in a spreadsheet or text editor.
 
 | Column | Meaning |
 |---|---|
