@@ -52,9 +52,13 @@ uv run kitecut render out/session/segments.json --min-rating 2
 uv run kitecut render out/session/segments.json --min-rating 3 --labels
 ```
 
-Separate first-person and third-person videos:
+Separate first-person and third-person videos. `--carrier wearer` drops clips where a friend held the
+camera (the jump log has only far-away jumps there); `--carrier other` keeps only those, for the friend's
+own first-person video. A clip with no logged jumps counts as the wearer's.
 
 ```bash
+uv run kitecut cut out/session/labels.csv --carrier wearer --kinds jump_self air impact face talking_to_camera crash -o out/session/segments_first_person.json
+uv run kitecut cut out/session/labels.csv --carrier other --kinds jump_self air impact face talking_to_camera crash -o out/session/segments_friend_first_person.json
 uv run kitecut cut out/session/labels.csv --kinds jump_other -o out/session/segments_third_person.json
 uv run kitecut render out/session/segments_third_person.json --labels -o out/session/third_person.mp4
 ```

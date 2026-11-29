@@ -64,6 +64,17 @@ def demote_unconfirmed_crashes(events: list[Event]) -> list[Event]:
     return events
 
 
+def other_carrier_clips(events: list[Event]) -> set[str]:
+    """Clips whose camera was carried by someone other than the jump log's owner.
+
+    The jump log only has far-away (`jump_other`) rows for them and no near (`jump_self`) row, whatever the
+    rating. Haiku rows are not evidence. A clip with no logged jumps is not in the set: with no evidence the
+    camera is assumed to be on the watch wearer.
+    """
+    logged = {k: {e.clip for e in events if e.source == "surfr" and e.kind == k} for k in ("jump_self", "jump_other")}
+    return logged["jump_other"] - logged["jump_self"]
+
+
 def _add_seconds(utc: str | None, seconds: float) -> str | None:
     if utc is None:
         return None

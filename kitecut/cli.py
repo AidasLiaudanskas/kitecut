@@ -102,6 +102,10 @@ def cut(args) -> None:
     unknown = sorted({e.clip for e in evs} - set(info))
     if unknown:
         raise CliError(f"{labels}: clip(s) not in clips.json: {', '.join(unknown)}")
+    if args.carrier:
+        other = segments.other_carrier_clips(evs)  # from all rows, before any filtering
+        print(f"clips carried by someone else: {', '.join(sorted(other)) or 'none'}")
+        evs = [e for e in evs if (e.clip in other) == (args.carrier == "other")]
     if args.kinds:
         valid = list(dict.fromkeys(SENSOR_KINDS + SEMANTIC_KINDS))
         bad = sorted(set(args.kinds) - set(valid))
@@ -138,6 +142,8 @@ def main(argv=None) -> int:
     c = sub.add_parser("cut", help="rebuild segments.json from an edited labels.csv")
     c.add_argument("labels_csv")
     c.add_argument("--kinds", nargs="+", help="keep only events of these kinds (default: all)")
+    c.add_argument("--carrier", choices=["wearer", "other"],
+                   help="keep only clips carried by the jump-log owner (wearer) or by someone else (default: all)")
     c.add_argument("-o", "--output", help="segments file to write (default: segments.json next to labels.csv)")
     _add_cut_args(c)
     c.set_defaults(func=cut)

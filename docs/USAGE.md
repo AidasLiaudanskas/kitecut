@@ -93,6 +93,7 @@ uv run kitecut cut out/trip/labels.csv
 | Flag | Meaning |
 |---|---|
 | `--kinds KIND ...` | Build the cut from these kinds only. |
+| `--carrier wearer\|other` | Keep only clips carried by the jump log's owner (`wearer`) or by someone else (`other`). A clip counts as someone else's when the jump log has only far-away jumps in it and no near one; a clip with no logged jumps counts as the wearer's. Applied before `--kinds`. |
 | `-o FILE` | Write to another segments file instead of `segments.json`. |
 | `--pre`, `--post`, `--merge-gap` | As for `analyze`. |
 
@@ -130,7 +131,8 @@ uv run kitecut render out/trip/segments.json --min-rating 3 --labels -o out/trip
 **First-person and third-person as separate videos**
 
 ```bash
-uv run kitecut cut out/trip/labels.csv --kinds jump_self air impact face talking_to_camera crash -o out/trip/segments_first_person.json
+uv run kitecut cut out/trip/labels.csv --carrier wearer --kinds jump_self air impact face talking_to_camera crash -o out/trip/segments_first_person.json
+uv run kitecut cut out/trip/labels.csv --carrier other --kinds jump_self air impact face talking_to_camera crash -o out/trip/segments_friend_first_person.json
 uv run kitecut cut out/trip/labels.csv --kinds jump_other -o out/trip/segments_third_person.json
 uv run kitecut render out/trip/segments_third_person.json --labels -o out/trip/third_person.mp4
 ```

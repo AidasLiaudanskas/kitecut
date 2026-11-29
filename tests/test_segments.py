@@ -320,3 +320,23 @@ def test_segments_json_rounds_overlay_times_and_old_files_without_overlays_load(
     p.write_text('{"segments": [{"clip": "A.MP4", "start": 1.0, "end": 2.0, "reasons": [], "rating": 1, '
                  '"keep": true, "utc_start": null}]}')
     assert seg.read_segments_json(p)[0].overlays == []
+
+
+# ---- other_carrier_clips ----
+
+def test_clip_with_only_far_logged_jumps_is_someone_elses():
+    # Their sensor jumps must not end up in my first-person video, so the clip has to be flagged.
+    assert seg.other_carrier_clips([ev(kind="jump_other", rating=0)]) == {"A.MP4"}  # rating 0 is still evidence
+
+
+def test_one_near_jump_makes_the_clip_the_wearers():
+    assert seg.other_carrier_clips([ev(kind="jump_other"), ev(kind="jump_self", t0=50.0, t1=52.0)]) == set()
+
+
+def test_clip_with_no_logged_jumps_defaults_to_the_wearer():
+    assert seg.other_carrier_clips([ev(kind="air", source="sensor"), ev(clip="B.MP4", kind="jump_self")]) == set()
+
+
+def test_haiku_jump_other_is_not_evidence_of_who_holds_the_camera():
+    # A rider in frame says nothing about the carrier.
+    assert seg.other_carrier_clips([ev(kind="jump_other", source="haiku")]) == set()

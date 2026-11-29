@@ -202,3 +202,33 @@ def test_cut_kinds_keeps_third_person_cut_separate_and_leaves_default_segments_a
     assert cli.main(["cut", str(tmp_path / "labels.csv"), "--kinds", "bogus"]) == 1
     err = capsys.readouterr().err
     assert "bogus" in err and "jump_other" in err and "Traceback" not in err
+
+
+def _carrier_setup(tmp_path):
+    clips = {c: {"duration": 100.0, "utc_start": None} for c in ("A.MP4", "B.MP4", "C.MP4")}
+    (tmp_path / "clips.json").write_text(json.dumps({"source_dir": "x", "clips": clips}))
+    segments.write_labels_csv(tmp_path / "labels.csv", [
+        Event("A.MP4", 10.0, 12.0, "jump_self", "surfr", 3),   # wearer
+        Event("A.MP4", 30.0, 31.0, "air", "sensor", 2),
+        Event("B.MP4", 10.0, 12.0, "jump_other", "surfr", 1),  # friend carried
+        Event("B.MP4", 30.0, 31.0, "air", "sensor", 2),        # the friend's own jump
+        Event("C.MP4", 30.0, 31.0, "air", "sensor", 2),        # no logged jumps: wearer
+    ])
+    return tmp_path / "labels.csv"
+
+
+def test_carrier_wearer_and_other_partition_the_events_and_leave_labels_alone(tmp_path, capsys):
+    # A friend's sensor events must stay out of my first-person video and go into theirs, never both or neither.
+    labels = _carrier_setup(tmp_path)
+    before = labels.read_bytes()
+
+    def clips_of(*flags):
+        out = tmp_path / "s.json"
+        assert cli.main(["cut", str(labels), *flags, "-o", str(out)]) == 0
+        return {s.clip for s in segments.read_segments_json(out)}
+
+    assert clips_of("--carrier", "wearer", "--kinds", "air") == {"A.MP4", "C.MP4"}
+    assert clips_of("--carrier", "other", "--kinds", "air") == {"B.MP4"}
+    assert "B.MP4" in capsys.readouterr().out
+    assert clips_of("--kinds", "air") == {"A.MP4", "B.MP4", "C.MP4"}  # no flag: unchanged
+    assert labels.read_bytes() == before
