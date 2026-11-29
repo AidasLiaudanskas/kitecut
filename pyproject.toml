@@ -3,7 +3,11 @@ name = "kitecut"
 version = "0.1.0"
 description = "Cut the boring parts out of GoPro kite footage"
 requires-python = ">=3.12"
-dependencies = ["numpy", "pillow"]
+dependencies = [
+    "numpy",
+    "opencv-python-headless>=5.1.0.95",
+    "pillow",
+]
 
 [project.scripts]
 kitecut = "kitecut.cli:main"
