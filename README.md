@@ -52,6 +52,9 @@ uv run kitecut render out/session/segments.json --min-rating 2
 uv run kitecut render out/session/segments.json --min-rating 3 --labels
 ```
 
+The review server also has a highlight picker at `/highlight`: every measured jump as a card, sorted
+by height or airtime; add the ones you want, drag them into order, and render from the page.
+
 Separate first-person and third-person videos. `--carrier wearer` drops clips where a friend held the
 camera (the jump log has only far-away jumps there); `--carrier other` keeps only those, for the friend's
 own first-person video. A clip with no logged jumps counts as the wearer's.

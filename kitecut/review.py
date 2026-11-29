@@ -1,5 +1,6 @@
 """Local review page: watch each event, press 0-3 to rate it. Writes labels.csv in place.
 
+Also serves the highlight picker at /highlight (pick jumps, order them, render).
 Serves 127.0.0.1 only. The source clips are streamed read-only and only by names listed in
 clips.json. Run: python -m kitecut.review OUT_DIR [--port N]
 """
@@ -7,15 +8,24 @@ clips.json. Run: python -m kitecut.review OUT_DIR [--port N]
 import argparse
 import json
 import os
+import contextlib
 import re
 import tempfile
+import threading
+import time
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import unquote
 
 from kitecut import segments
 
 CHUNK = 1 << 20
+HIGHLIGHT_DIR = "highlight"
+JUMP_KINDS = ("jump_self", "jump_other")
+DEFAULT_PRE, DEFAULT_POST, DEFAULT_TARGET = 2.0, 1.5, 60.0  # the hand-built highlight used 2 s before, 1.5 s after
+MAX_PAD_S, MAX_TARGET_S, MAX_PICK = 30.0, 3600.0, 200  # sanity limits on what a POST may ask for
+THUMB_T0_TOLERANCE = 0.06  # candidates/ folder names round t0 to 0.1 s, labels.csv to 0.01 s
 
 
 class ReviewError(Exception):
@@ -65,6 +75,219 @@ def rate(out_dir: Path, body: dict) -> dict:
         raise
     return {"index": index, "rating": rating}
 
+def _measured_events(out_dir: Path) -> list:
+    """Events a highlight can show with numbers on screen: Surfr jumps with a measured note, rating > 0."""
+    return [e for e in segments.read_labels_csv(out_dir / "labels.csv")
+            if e.source == "surfr" and e.kind in JUMP_KINDS and e.rating > 0 and segments.JUMP_NOTE_RE.search(e.note)]
+
+
+def _find_thumb(root: Path, dirs: list[str], clip: str, t0: float, kind: str) -> str | None:
+    """'<folder>/<first sheet>' of the candidates/ folder for this event, matched by clip stem, t0 and kind."""
+    prefix, suffix = f"{Path(clip).stem}_", f"_{kind}"
+    for name in dirs:
+        if not (name.startswith(prefix) and name.endswith(suffix)):
+            continue
+        try:
+            if abs(float(name[len(prefix):-len(suffix)]) - t0) > THUMB_T0_TOLERANCE:
+                continue
+        except ValueError:
+            continue
+        sheets = sorted(p.name for p in (root / name).glob("*.jpg"))
+        if sheets:
+            return f"{name}/{sheets[0]}"
+    return None
+
+
+def candidates(out_dir: Path) -> list[dict]:
+    _, clips = load_clips(out_dir)
+    root = out_dir / "candidates"
+    dirs = sorted(p.name for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
+    out = []
+    for e in _measured_events(out_dir):
+        m = segments.JUMP_NOTE_RE.search(e.note)
+        out.append({"clip": e.clip, "t0": e.t0, "t1": e.t1, "kind": e.kind,
+                    "person": "first" if e.kind == "jump_self" else "third",
+                    "height": float(m[1]), "airtime": float(m[2]), "utc": e.utc, "rating": e.rating,
+                    "duration": clips.get(e.clip, {}).get("duration"),
+                    "thumb": _find_thumb(root, dirs, e.clip, e.t0, e.kind)})
+    return out
+
+
+def thumb_path(out_dir: Path, rel: str) -> Path:
+    """A contact sheet under candidates/, only '<folder>/<file>.jpg' and only if it really lies there."""
+    parts = rel.split("/")
+    if len(parts) != 2 or any(p in ("", ".", "..") or "\\" in p or "\0" in p for p in parts) \
+            or not parts[1].lower().endswith((".jpg", ".jpeg")):
+        raise ReviewError("not found", 404)
+    root = (out_dir / "candidates").resolve()
+    p = (root / parts[0] / parts[1]).resolve()
+    if root not in p.parents or not p.is_file():  # resolve() also catches symlinks pointing elsewhere
+        raise ReviewError("not found", 404)
+    return p
+
+
+def highlight_output(out_dir: Path) -> Path:
+    p = out_dir / HIGHLIGHT_DIR / "highlight.mp4"
+    if not p.is_file():
+        raise ReviewError("no rendered highlight yet", 404)
+    return p
+
+
+def _atomic_write(path: Path, write) -> None:
+    """write(tmp_path) into a temp file next to `path`, then replace: a reader never sees half a file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-", suffix=path.suffix)
+    os.close(fd)
+    try:
+        write(Path(tmp))
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def _number(body: dict, name: str, default: float, lo: float, hi: float) -> float:
+    v = body.get(name, default)
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
+        raise ReviewError(f"{name} must be a number from {lo:g} to {hi:g}")
+    return float(v)
+
+
+def _validate_pick(body: dict) -> dict:
+    items = body.get("items", [])
+    if not isinstance(items, list) or len(items) > MAX_PICK:
+        raise ReviewError(f"items must be a list of at most {MAX_PICK}")
+    keys = []
+    for it in items:
+        try:
+            clip, t0, kind = it["clip"], it["t0"], it["kind"]
+        except (KeyError, TypeError):
+            raise ReviewError("each item needs clip, t0, kind")
+        if not isinstance(clip, str) or not isinstance(kind, str) or isinstance(t0, bool) or not isinstance(t0, (int, float)):
+            raise ReviewError("each item needs clip, t0, kind")
+        keys.append({"clip": clip, "t0": float(t0), "kind": kind})
+    return {"items": keys, "pre": _number(body, "pre", DEFAULT_PRE, 0, MAX_PAD_S),
+            "post": _number(body, "post", DEFAULT_POST, 0, MAX_PAD_S),
+            "target": _number(body, "target", DEFAULT_TARGET, 1, MAX_TARGET_S)}
+
+
+def _resolve_pick(out_dir: Path, pick: dict) -> tuple[list[tuple], list[dict]]:
+    """[(Event, Segment)] in the picked order, and the picked keys that no longer resolve (dropped)."""
+    _, clips = load_clips(out_dir)
+    durations = {c: i["duration"] for c, i in clips.items()}
+    utc_starts = {c: i.get("utc_start") for c, i in clips.items()}
+    measured = _measured_events(out_dir)
+    kept, dropped, seen = [], [], set()
+    for k in pick["items"]:
+        e = next((e for e in measured if (e.clip, e.kind) == (k["clip"], k["kind"]) and abs(e.t0 - k["t0"]) <= 0.005), None)
+        built = segments.build([e], durations, utc_starts, pick["pre"], pick["post"]) if e and e.clip in durations else []
+        if not built:
+            dropped.append(k)
+        elif id(e) not in seen:  # the same jump twice would just repeat a clip
+            seen.add(id(e))
+            kept.append((e, built[0]))
+    return kept, dropped
+
+
+def _pick_state(pick: dict, kept: list[tuple], dropped: list[dict]) -> dict:
+    items = [{"clip": e.clip, "t0": e.t0, "kind": e.kind, "start": round(s.start, 2), "end": round(s.end, 2),
+              "duration": round(s.end - s.start, 2)} for e, s in kept]
+    return {"pick": {**pick, "items": [{k: i[k] for k in ("clip", "t0", "kind")} for i in items]},
+            "items": items, "total": round(sum(i["duration"] for i in items), 2), "dropped": dropped}
+
+
+def read_pick(out_dir: Path) -> dict:
+    path = out_dir / HIGHLIGHT_DIR / "pick.json"
+    if not path.is_file():
+        return {"items": [], "pre": DEFAULT_PRE, "post": DEFAULT_POST, "target": DEFAULT_TARGET}
+    return _validate_pick(json.loads(path.read_text()))
+
+
+def highlight_state(out_dir: Path) -> dict:
+    """Everything the page needs. Read-only: a vanished pick is reported, and only dropped on the next save."""
+    pick = read_pick(out_dir)
+    kept, dropped = _resolve_pick(out_dir, pick)
+    return {"candidates": candidates(out_dir), "exists": (out_dir / HIGHLIGHT_DIR / "pick.json").is_file(),
+            **_pick_state(pick, kept, dropped)}
+
+
+def save_pick(out_dir: Path, body: dict) -> dict:
+    """Save the pick and rewrite segments.json from it: one segment per jump, in the picked order.
+
+    Never touches labels.csv.
+    """
+    pick = _validate_pick(body)
+    kept, dropped = _resolve_pick(out_dir, pick)
+    state = _pick_state(pick, kept, dropped)
+    d = out_dir / HIGHLIGHT_DIR
+    _atomic_write(d / "pick.json", lambda t: t.write_text(json.dumps(state["pick"], indent=2) + "\n"))
+    _atomic_write(d / "segments.json", lambda t: segments.write_segments_json(t, [s for _, s in kept]))
+    return state
+
+
+class _Lines:
+    """Stands in for stdout while rendering: keeps the printed lines for the status endpoint."""
+
+    def __init__(self, job):
+        self.job, self.buf = job, ""
+
+    def write(self, s):
+        self.buf += s
+        *done, self.buf = self.buf.split("\n")
+        with self.job.lock:
+            self.job.lines += done
+        return len(s)
+
+    def flush(self):
+        pass
+
+
+class RenderJob:
+    """At most one render at a time: 4K decode and encode saturate this laptop."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.state, self.lines, self.duration, self.error, self.thread = "idle", [], None, None, None
+
+    def start(self, segs, source_dir: Path, out_path: Path) -> None:
+        with self.lock:
+            if self.state == "running":
+                raise ReviewError("a render is already running; wait for it to finish", 409)
+            self.state, self.lines, self.duration, self.error = "running", [], None, None
+        self.thread = threading.Thread(target=self._run, args=(segs, source_dir, out_path), daemon=True)
+        self.thread.start()
+
+    def _run(self, segs, source_dir, out_path):
+        from kitecut import render  # lazy: the rating page does not need cv2 and PIL
+        try:
+            with contextlib.redirect_stdout(_Lines(self)):
+                result = render.render(segs, source_dir, out_path, labels=True, zoom=True)
+            try:
+                duration = render.probe_duration(result)
+            except Exception:
+                duration = None  # the file is there; only its length is unknown
+            with self.lock:
+                self.state, self.duration = "done", duration
+        except Exception as err:
+            with self.lock:
+                self.state, self.error = "failed", f"{type(err).__name__}: {err}"
+
+    def status(self, out_dir: Path) -> dict:
+        out = out_dir / HIGHLIGHT_DIR / "highlight.mp4"
+        with self.lock:
+            return {"state": self.state, "lines": list(self.lines), "duration": self.duration, "error": self.error,
+                    "has_output": out.is_file(), "output_mtime": out.stat().st_mtime if out.is_file() else None}
+
+
+def start_render(out_dir: Path, job: RenderJob) -> dict:
+    """Render the saved pick (what is in pick.json, not what the page might hold unsaved)."""
+    kept, _ = _resolve_pick(out_dir, read_pick(out_dir))
+    if not kept:
+        raise ReviewError("the highlight is empty; add jumps first")
+    source_dir, _ = load_clips(out_dir)
+    job.start([s for _, s in kept], source_dir, out_dir / HIGHLIGHT_DIR / "highlight.mp4")
+    return {"started": True, "segments": len(kept)}
+
 
 def parse_range(header: str | None, size: int) -> tuple[int, int] | None:
     """Inclusive (start, end) for a single `bytes=` range, None when absent or malformed
@@ -96,6 +319,8 @@ def clip_path(out_dir: Path, name: str) -> Path:
 
 
 def make_handler(out_dir: Path):
+    job = RenderJob()
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -111,12 +336,14 @@ def make_handler(out_dir: Path):
             self._send(status, json.dumps(obj).encode())
 
         def _video(self, name):
-            p = clip_path(out_dir, name)
+            self._file(clip_path(out_dir, name), "video/mp4")
+
+        def _file(self, p: Path, ctype: str):
             size = p.stat().st_size
             rng = parse_range(self.headers.get("Range"), size)
             start, end = rng or (0, size - 1)
             self.send_response(206 if rng else 200)
-            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Type", ctype)
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Length", str(end - start + 1))
             if rng:
@@ -137,10 +364,21 @@ def make_handler(out_dir: Path):
 
         def do_GET(self):
             try:
+                path = self.path.split("?")[0]
                 if self.path == "/":
                     self._send(200, PAGE.encode(), "text/html; charset=utf-8")
+                elif path == "/highlight":
+                    self._send(200, HIGHLIGHT_PAGE.encode(), "text/html; charset=utf-8")
                 elif self.path == "/api/events":
                     self._json(200, list_events(out_dir))
+                elif path == "/api/highlight":
+                    self._json(200, highlight_state(out_dir))
+                elif path == "/api/highlight/render":
+                    self._json(200, job.status(out_dir))
+                elif path.startswith("/thumb/"):
+                    self._file(thumb_path(out_dir, unquote(path[len("/thumb/"):])), "image/jpeg")
+                elif path == "/highlight/video":
+                    self._file(highlight_output(out_dir), "video/mp4")
                 elif self.path.startswith("/video/"):
                     self._video(self.path[len("/video/"):].split("?")[0])
                 else:
@@ -154,14 +392,19 @@ def make_handler(out_dir: Path):
 
         def do_POST(self):
             try:
-                if self.path != "/api/rate":
+                if self.path not in ("/api/rate", "/api/highlight/pick", "/api/highlight/render"):
                     raise ReviewError("not found", 404)
                 if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                     raise ReviewError("expected application/json", 415)  # blocks cross-site form posts
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
                 if not isinstance(body, dict):
                     raise ReviewError("expected a JSON object")
-                self._json(200, rate(out_dir, body))
+                if self.path == "/api/rate":
+                    self._json(200, rate(out_dir, body))
+                elif self.path == "/api/highlight/pick":
+                    self._json(200, save_pick(out_dir, body))
+                else:
+                    self._json(200, start_render(out_dir, job))
             except ReviewError as err:
                 self._json(err.status, {"error": str(err)})
             except (OSError, ValueError, KeyError) as err:  # includes bad JSON and bad labels.csv
@@ -217,7 +460,7 @@ video{height:calc(100vh - 100px);max-width:60%;background:#000;border-radius:6px
 .r0{color:var(--r0)}.r1{color:var(--r1)}.r2{color:var(--r2)}.r3{color:var(--r3)}
 #err{color:#e03131;font-weight:600}
 </style></head><body>
-<header><span id="chips"></span><span id="count"></span>
+<header><a href="/highlight">highlight picker</a><span id="chips"></span><span id="count"></span>
 <span class="hint">0-3 rate + next · j/k or arrows move · space pause · r replay · after rating run <code>kitecut cut</code> to rebuild the cut list</span></header>
 <main><div id="list"></div>
 <div id="view"><video id="v" controls muted></video>
@@ -261,6 +504,156 @@ else if(ev.key=="ArrowUp"||ev.key=="k"){ev.preventDefault();move(-1)}
 else if(ev.key==" "){ev.preventDefault();v.paused?v.play():v.pause()}
 else if(ev.key=="r"){const e=vis()[cur];if(e)play(e)}});
 fetch("/api/events").then(r=>r.json()).then(j=>{all=j.events;kinds=[...new Set(all.map(e=>e.kind))];chips();render(true)});
+</script></body></html>
+"""
+
+
+HIGHLIGHT_PAGE = r"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>kitecut highlight</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#1c1c1e;--mut:#6b6b70;--line:#d8d8dc;--sel:#e6eefc;--card:#f6f6f8;
+--r0:#8e8e93;--r1:#c58b00;--r2:#2f9e44;--r3:#1c7ed6;--bad:#e03131}
+@media(prefers-color-scheme:dark){:root{--bg:#161618;--fg:#f2f2f4;--mut:#9a9aa0;--line:#333338;--sel:#22314d;--card:#1f1f22;
+--r0:#8e8e93;--r1:#e0a800;--r2:#51cf66;--r3:#4dabf7;--bad:#ff6b6b}}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;display:flex;flex-direction:column;background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif}
+a{color:var(--r3)}
+header{padding:8px 12px;border-bottom:1px solid var(--line);display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+header .sp{margin-left:auto}
+.chip,button{border:1px solid var(--line);border-radius:12px;padding:2px 10px;cursor:pointer;background:none;color:inherit;font:inherit}
+.chip.on{background:var(--sel);border-color:var(--r3)}
+button:disabled{opacity:.5;cursor:default}
+button.go{background:var(--r3);border-color:var(--r3);color:#fff;font-weight:600}
+main{flex:1;display:flex;min-height:0}
+#grid{flex:1;overflow-y:auto;padding:10px;display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;align-content:start;grid-auto-rows:max-content}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden;cursor:pointer;display:flex;flex-direction:column}
+.card.sel{border-color:var(--r3);box-shadow:0 0 0 2px var(--r3)}
+.card.in{background:var(--sel)}
+.th{position:relative;flex:none;aspect-ratio:6/5;background:#000;color:#999;display:flex;align-items:center;justify-content:center;font-size:12px}
+.th img{width:100%;height:100%;object-fit:cover;object-position:top}
+.pills{position:absolute;left:4px;top:4px;display:flex;flex-direction:column;gap:2px;align-items:flex-start}
+.pill{background:rgba(0,0,0,.72);color:#fff;border-radius:4px;padding:0 5px;font-size:11px;font-weight:700}
+.num{position:absolute;right:4px;top:4px;background:var(--r3);color:#fff;border-radius:50%;min-width:22px;height:22px;text-align:center;line-height:22px;font-weight:700}
+.meta{flex:none;padding:6px 8px;display:flex;flex-direction:column;gap:2px}
+.big{font-size:16px;font-weight:700}
+.mut{color:var(--mut)}
+.badge{display:inline-block;min-width:22px;text-align:center;border-radius:4px;color:#fff;font-weight:700}
+.b0{background:var(--r0)}.b1{background:var(--r1)}.b2{background:var(--r2)}.b3{background:var(--r3)}
+.card button{margin-top:4px}
+aside{width:400px;border-left:1px solid var(--line);display:flex;flex-direction:column;overflow-y:auto;padding:10px;gap:8px}
+#v,#rv{width:100%;height:30vh;background:#000;border-radius:6px}
+#rv{height:34vh}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+input[type=number]{width:62px;background:var(--bg);color:inherit;border:1px solid var(--line);border-radius:6px;padding:2px 4px;font:inherit}
+#bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden}
+#fill{height:100%;background:var(--r2)}
+#fill.over{background:var(--r1)}
+#chosen{list-style:none;margin:0;padding:0;min-height:90px;flex:1;overflow-y:auto;border:1px solid var(--line);border-radius:6px}
+#chosen li{display:flex;gap:6px;align-items:center;padding:4px 6px;border-bottom:1px solid var(--line);cursor:grab}
+#chosen li:focus{outline:2px solid var(--r3);outline-offset:-2px}
+#chosen li.over{border-top:3px solid var(--r3)}
+#chosen li .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#chosen button{padding:0 6px}
+#log{max-height:90px;overflow:auto;margin:0;font-size:11px;white-space:pre-wrap;color:var(--mut)}
+#err,#note{font-weight:600}
+#err{color:var(--bad)}
+#drop{color:var(--r1);font-weight:600}
+</style></head><body>
+<header><a href="/">rating page</a>
+<span class="row" id="sorts"></span><span class="row" id="filts"></span><span class="mut" id="count"></span>
+<span class="sp mut">click a card to preview it · Add puts it in the highlight · Alt+up/down moves a chosen item</span></header>
+<main><div id="grid"></div>
+<aside>
+<video id="v" controls muted></video>
+<div class="row"><label>before <input id="pre" type="number" step="0.5" min="0" max="30"> s</label>
+<label>after <input id="post" type="number" step="0.5" min="0" max="30"> s</label>
+<label>target <input id="target" type="number" step="5" min="1" max="3600"> s</label></div>
+<div class="row"><b id="total"></b><span class="mut" id="st"></span></div>
+<div id="bar"><div id="fill"></div></div>
+<div id="drop"></div>
+<ol id="chosen"></ol>
+<div class="row"><button id="topn">Start from top</button><input id="n" type="number" min="1" max="50" value="6"><span class="mut">by height</span>
+<button id="clear">Clear</button></div>
+<div id="err"></div>
+<div class="row"><button class="go" id="go">Render highlight</button><span id="rstate" class="mut"></span></div>
+<pre id="log"></pre>
+<video id="rv" controls hidden></video>
+</aside></main>
+<script>
+const $=id=>document.getElementById(id), v=$("v"), rv=$("rv");
+let cands=[],by=new Map(),pick={items:[],pre:2,post:1.5,target:60},dur=new Map(),sort="height",dir=-1,filt="all";
+let cur=null,seg=null,seq=0,chain=Promise.resolve(),dragFrom=null,rsrc=null,ranks={};
+const key=e=>`${e.clip}|${e.t0.toFixed(2)}|${e.kind}`;
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const fmt=t=>Math.floor(t/60)+":"+(t%60).toFixed(1).padStart(4,"0");
+const when=e=>e.utc?new Date(e.utc).toLocaleString([],{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}):"";
+const SORTS={height:e=>e.height,airtime:e=>e.airtime,rating:e=>e.rating,time:e=>e.utc||(e.clip+String(e.t0).padStart(8,"0"))};
+const err=m=>$("err").textContent=m||"";
+function est(e){return Math.min(e.duration||1e9,e.t1+pick.post)-Math.max(0,e.t0-pick.pre)}
+function itemDur(k){return dur.has(k)?dur.get(k):est(by.get(k))}
+function ranking(){ranks={};for(const f of ["height","airtime"]){[...cands].sort((a,b)=>b[f]-a[f]).slice(0,3).forEach((e,i)=>(ranks[key(e)]??={})[f]=i+1)}}
+function bar(){const id=(n,t,fn)=>{$(n).innerHTML="";t.forEach(x=>{const b=document.createElement("button");b.className="chip"+(fn(x)?" on":"");
+b.textContent=x+(n=="sorts"&&x==sort?(dir<0?" ↓":" ↑"):"");b.onclick=()=>{n=="sorts"?(x==sort?dir=-dir:(sort=x,dir=x=="time"?1:-1)):filt=x;bar();grid()};$(n).append(b)})};
+id("sorts",Object.keys(SORTS),x=>x==sort);id("filts",["all","first","third"],x=>x==filt)}
+function grid(){const f=SORTS[sort];const l=cands.filter(e=>filt=="all"||e.person==filt).sort((a,b)=>(f(a)>f(b)?1:f(a)<f(b)?-1:0)*dir);
+$("count").textContent=`${l.length} jumps`;const g=$("grid");g.innerHTML="";
+l.forEach(e=>{const k=key(e),i=pick.items.indexOf(k),r=ranks[k]||{};const c=document.createElement("div");
+c.className="card"+(k==cur?" sel":"")+(i>=0?" in":"");
+const img=e.thumb?`<img loading="lazy" src="/thumb/${e.thumb.split("/").map(encodeURIComponent).join("/")}">`:"no thumbnail";
+c.innerHTML=`<div class="th">${img}<span class="pills">${r.height?`<span class="pill">height #${r.height}</span>`:""}${r.airtime?`<span class="pill">air #${r.airtime}</span>`:""}</span>${i>=0?`<span class="num">${i+1}</span>`:""}</div>
+<div class="meta"><div><span class="big">${e.height.toFixed(1)} m</span> <span class="big">${e.airtime.toFixed(1)} s</span> <span class="badge b${e.rating}">${e.rating}</span></div>
+<div class="mut">${e.person} person</div><div class="mut">${esc(e.clip)} ${fmt(e.t0)}</div><div class="mut">${when(e)}</div>
+<button>${i>=0?"Remove":"Add"}</button></div>`;
+c.onclick=ev=>{if(ev.target.tagName=="BUTTON"){toggle(k)}else{cur=k;preview(e);grid()}};g.append(c)})}
+function preview(e){const d=e.duration||1e9;seg={a:Math.max(0,e.t0-pick.pre),b:Math.min(d,e.t1+pick.post)};
+const src="/video/"+encodeURIComponent(e.clip),go=()=>{v.currentTime=seg.a;v.play().catch(()=>{})};
+if(v.getAttribute("src")!==src){v.src=src;v.addEventListener("loadedmetadata",go,{once:true})}else go()}
+v.addEventListener("timeupdate",()=>{if(seg&&(v.currentTime>=seg.b||v.currentTime<seg.a-0.5))v.currentTime=seg.a});
+function toggle(k){const i=pick.items.indexOf(k);i>=0?pick.items.splice(i,1):pick.items.push(k);changed()}
+function move(i,j){if(j<0||j>=pick.items.length||i==j)return;const [k]=pick.items.splice(i,1);pick.items.splice(j,0,k);changed(k)}
+function changed(focus){save();chosen(focus);grid()}
+function chosen(focus){const ol=$("chosen");ol.innerHTML="";let total=0;
+pick.items.forEach((k,i)=>{const e=by.get(k),d=itemDur(k);total+=d;const li=document.createElement("li");li.draggable=true;li.tabIndex=0;li.dataset.k=k;
+li.innerHTML=`<b>${i+1}</b><span class="t">${e.height.toFixed(1)} m ${e.airtime.toFixed(1)} s <span class="mut">${esc(e.clip.replace(/\.MP4$/i,""))} ${fmt(e.t0)}</span></span><span class="mut">${d.toFixed(1)} s</span>
+<button title="move up">↑</button><button title="move down">↓</button><button title="remove">✕</button>`;
+const [up,dn,rm]=li.querySelectorAll("button");up.onclick=()=>move(i,i-1);dn.onclick=()=>move(i,i+1);rm.onclick=()=>toggle(k);
+li.onclick=ev=>{if(ev.target.tagName!="BUTTON"){cur=k;preview(e);grid()}};
+li.onkeydown=ev=>{if(ev.altKey&&ev.key=="ArrowUp"){ev.preventDefault();move(i,i-1)}else if(ev.altKey&&ev.key=="ArrowDown"){ev.preventDefault();move(i,i+1)}
+else if(ev.key=="Delete"||ev.key=="Backspace"){ev.preventDefault();toggle(k)}};
+li.ondragstart=ev=>{dragFrom=i;ev.dataTransfer.effectAllowed="move";ev.dataTransfer.setData("text/plain",String(i))};
+li.ondragover=ev=>{ev.preventDefault();li.classList.add("over")};li.ondragleave=()=>li.classList.remove("over");
+li.ondrop=ev=>{ev.preventDefault();li.classList.remove("over");const f=dragFrom;dragFrom=null;if(f!==null)move(f,i)};
+ol.append(li)});
+if(focus){[...ol.children].find(li=>li.dataset.k==focus)?.focus()}
+$("total").textContent=`${pick.items.length} jumps · ${total.toFixed(1)} s of ${pick.target} s`;
+const f=$("fill");f.style.width=Math.min(100,100*total/pick.target)+"%";f.className=total>pick.target?"over":""}
+function save(){const my=++seq;$("st").textContent="saving…";err();
+const body={items:pick.items.map(k=>{const e=by.get(k);return{clip:e.clip,t0:e.t0,kind:e.kind}}),pre:pick.pre,post:pick.post,target:pick.target};
+chain=chain.then(async()=>{const r=await fetch("/api/highlight/pick",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+const j=await r.json();if(!r.ok)throw new Error(j.error);
+if(my===seq){dur=new Map(j.items.map(i=>[`${i.clip}|${i.t0.toFixed(2)}|${i.kind}`,i.duration]));$("st").textContent="saved";dropped(j.dropped);chosen()}})
+.catch(x=>{$("st").textContent="not saved";err(x.message)})}
+function dropped(d){$("drop").textContent=d.length?`${d.length} picked jump(s) no longer in labels.csv were dropped: ${d.map(k=>k.clip+" "+k.t0.toFixed(1)).join(", ")}`:""}
+function num(id,name,lo,hi){const el=$(id);el.value=pick[name];el.onchange=()=>{const n=parseFloat(el.value);
+if(!(n>=lo&&n<=hi)){el.value=pick[name];return}pick[name]=n;dur=new Map();if(cur&&seg){const e=by.get(cur);seg.a=Math.max(0,e.t0-pick.pre);seg.b=Math.min(e.duration||1e9,e.t1+pick.post)}changed()}}
+$("topn").onclick=()=>{const n=Math.max(1,Math.min(50,parseInt($("n").value)||6));
+pick.items=[...cands].sort((a,b)=>b.height-a.height).slice(0,n).map(key);changed()};
+$("clear").onclick=()=>{pick.items=[];changed()};
+$("go").onclick=async()=>{err();await chain;try{const r=await fetch("/api/highlight/render",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+const j=await r.json();if(!r.ok)throw new Error(j.error);poll()}catch(x){err(x.message)}};
+async function poll(){let s;try{s=await (await fetch("/api/highlight/render")).json()}catch(x){setTimeout(poll,3000);return}
+$("go").disabled=s.state=="running";$("log").textContent=s.lines.join("\n");$("log").scrollTop=1e9;
+$("rstate").textContent=s.state=="running"?"rendering… (safe to reload the page)":s.state=="done"?`done${s.duration?` · ${s.duration.toFixed(1)} s`:""}`:s.state=="failed"?"failed":"";
+if(s.state=="failed")err(s.error);
+if(s.has_output&&s.state!="running"){const src="/highlight/video?"+s.output_mtime;if(rsrc!==src){rsrc=src;rv.src=src}rv.hidden=false}
+if(s.state=="running")setTimeout(poll,1500)}
+document.addEventListener("keydown",ev=>{if(ev.target.tagName=="INPUT")return;if(ev.key==" "){ev.preventDefault();v.paused?v.play():v.pause()}});
+fetch("/api/highlight").then(r=>r.json()).then(j=>{cands=j.candidates;cands.forEach(e=>by.set(key(e),e));ranking();
+pick={...j.pick,items:j.pick.items.map(i=>`${i.clip}|${i.t0.toFixed(2)}|${i.kind}`).filter(k=>by.has(k))};
+dur=new Map(j.items.map(i=>[`${i.clip}|${i.t0.toFixed(2)}|${i.kind}`,i.duration]));
+num("pre","pre",0,30);num("post","post",0,30);num("target","target",1,3600);dropped(j.dropped);
+if(!j.exists)$("st").textContent="no pick yet";bar();grid();chosen();poll()});
 </script></body></html>
 """
 

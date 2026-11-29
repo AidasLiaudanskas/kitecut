@@ -117,7 +117,10 @@ def cut(args) -> None:
 
 def render_cmd(args) -> None:
     seg_path = Path(args.segments_json).resolve()
-    source_dir = Path(_read_clips_json(seg_path.parent)["source_dir"])
+    folder = seg_path.parent
+    if not (folder / "clips.json").exists() and (folder.parent / "clips.json").exists():
+        folder = folder.parent  # the highlight picker saves to OUT/highlight/segments.json
+    source_dir = Path(_read_clips_json(folder)["source_dir"])
     segs = segments.read_segments_json(seg_path)
     out = Path(args.output) if args.output else seg_path.parent / "highlight.mp4"
     try:

@@ -163,6 +163,12 @@ def test_render_takes_source_dir_from_clips_json(src, tmp_path, fakes, monkeypat
     assert seen["zoom"] is False
     assert cli.main(["render", str(out / "segments.json"), "--zoom"]) == 0
     assert seen["zoom"] is True  # the flag must reach render, or the rider is never followed
+    # the highlight picker saves its cut one folder down; rendering that file by hand must still find the clips
+    (out / "highlight").mkdir()
+    (out / "highlight" / "segments.json").write_text((out / "segments.json").read_text())
+    assert cli.main(["render", str(out / "highlight" / "segments.json")]) == 0
+    assert seen["source_dir"] == src.resolve()
+    assert seen["out"] == out.resolve() / "highlight" / "highlight.mp4"
 
 
 def test_unconfirmed_crash_is_listed_at_rating_zero_and_cut_leaves_hand_edits_alone(src, tmp_path, fakes, monkeypatch):

@@ -58,6 +58,29 @@ without rating, space pauses, `r` replays. The chips at the top choose which kin
 Every key press is saved to `labels.csv` straight away. The page plays the original clips, so it
 needs a browser that decodes HEVC (Safari does; Chrome does on Apple silicon).
 
+### Highlight picker
+
+The review server has a second page, `http://127.0.0.1:8765/highlight`, linked from the rating page
+(and back). It lists every measured jump (a Surfr jump with a height and airtime, rating above 0)
+as a card with its contact sheet, height, airtime, first or third person, clip, time and rating.
+Sort by height, airtime, rating or time; filter first or third person. The three highest jumps by
+height and by airtime carry a badge.
+
+Click a card to play that jump on a loop, from the "before" seconds ahead of takeoff to the "after"
+seconds past landing (default 2.0 and 1.5 s). Add puts it in the highlight. The right-hand list is the
+running order: drag items, or use the arrow buttons, or Alt+up/down on a focused item. It shows each
+item's length and the total against the target (default 60 s). "Start from top" fills it with the N
+highest jumps.
+
+Every change is saved at once to `highlight/pick.json` and `highlight/segments.json` in the output
+folder (one segment per jump, in your order, with its label). A jump that is no longer in
+`labels.csv` is dropped, with a note. The page never writes `labels.csv`.
+
+"Render highlight" renders the saved list with labels and zoom to `highlight/highlight.mp4`, one
+render at a time, takes about as long as the video, and plays the result when done. Reloading the page
+does not stop a render. The same file can be rendered by hand:
+`kitecut render out/trip/highlight/segments.json --labels --zoom`.
+
 Or open `labels.csv` in a spreadsheet or text editor.
 
 | Column | Meaning |
