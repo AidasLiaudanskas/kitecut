@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from .types import DEFAULT_RATING, ClipTelemetry, Event, jump_rating
+from .types import DEFAULT_RATING, AudioFeatures, ClipTelemetry, Event, jump_rating
 
 G = 9.80665
 
@@ -16,6 +16,13 @@ AIR_MAX_S = 15.0
 
 FACE_MIN_S = 1.5
 FACE_BRIDGE_S = 1.2  # gap bridged between face payloads; one missing 1 s payload leaves a ~1 s gap
+
+# Talking to camera = speech next to a face run. Measured 2026-11-28 on 20 clips (1782 s), Silero VAD per second:
+# plain loudness did not separate talking from wind, the VAD does but misses a lot (wind masks the voice).
+SPEECH_PROB_MIN = 0.5  # Silero's own default; 1.0% of seconds with no face and no Haiku talking reach it (16 of 1679)
+SPEECH_MIN_S = 2  # speech seconds needed per moment; one lone hit is chance (12% of face-only seconds hit it, 8 of 66)
+SPEECH_NEAR_FACE_S = 2.0  # speech this close to a face run counts; the edges of the two rarely line up
+SPEECH_BRIDGE_S = 2.0  # pauses inside a talk; the speech seconds of one talk had 1-2 s gaps
 
 STOPPED_MAX_SPEED_MS = 1.5
 STOPPED_MIN_S = 3.0
@@ -84,6 +91,34 @@ def stopped(tel: ClipTelemetry) -> list[Event]:
     ]
 
 
-def detect(tel: ClipTelemetry) -> list[Event]:
-    events = impact(tel) + air(tel) + face(tel) + stopped(tel)
+def talking(tel: ClipTelemetry, aud: AudioFeatures) -> list[Event]:
+    """Face runs with enough speech in or next to them, widened to cover the speech. Speech alone is not enough:
+    without a face the VAD fired on 1-5 s stretches only, and nothing says who was talking."""
+    speech = aud.speech >= SPEECH_PROB_MIN
+    runs = _runs(aud.t, speech, 1.0, SPEECH_BRIDGE_S)
+    spans: list[list[float]] = []
+    for f in face(tel):
+        lo, hi = f.t0 - SPEECH_NEAR_FACE_S, f.t1 + SPEECH_NEAR_FACE_S
+        if (speech & (aud.t + 1.0 > lo) & (aud.t < hi)).sum() < SPEECH_MIN_S:
+            continue
+        t0, t1 = f.t0, f.t1
+        for a, b in runs:
+            if b > lo and a < hi:
+                t0, t1 = min(t0, a), max(t1, b)
+        if spans and t0 <= spans[-1][1]:  # two face runs sharing one stretch of speech are one moment
+            spans[-1][1] = max(spans[-1][1], t1)
+        else:
+            spans.append([t0, t1])
+    out = []
+    for t0, t1 in spans:
+        t1 = min(t1, tel.duration)  # speech seconds are whole seconds, the clip may end mid-second
+        inside = (aud.t + 1.0 > t0) & (aud.t < t1)
+        out.append(_event(tel, "talking_to_camera", t0, t1,
+                          f"{int((speech & inside).sum())} s speech (peak p {aud.speech[inside].max():.2f}) "
+                          f"with face, {t1 - t0:.1f} s"))
+    return out
+
+
+def detect(tel: ClipTelemetry, aud: AudioFeatures | None = None) -> list[Event]:
+    events = impact(tel) + air(tel) + face(tel) + stopped(tel) + (talking(tel, aud) if aud is not None else [])
     return sorted(events, key=lambda e: e.t0)

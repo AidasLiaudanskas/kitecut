@@ -3,8 +3,10 @@ from pathlib import Path
 
 import pytest
 
-from kitecut import classify, cli, events, frames, segments, telemetry
-from kitecut.types import Event, Frame, FrameLabel, Sheet
+import numpy as np
+
+from kitecut import audio, classify, cli, events, frames, segments, telemetry
+from kitecut.types import AudioFeatures, Event, Frame, FrameLabel, Sheet
 
 
 @pytest.fixture
@@ -22,7 +24,8 @@ def fakes(monkeypatch, make_tel):
     """Fake the library entry points: no ffmpeg, no claude. Records calls."""
     calls = {"extract": 0, "classify": 0, "sheets": []}
     monkeypatch.setattr(telemetry, "load", lambda p: make_tel(p.name, 60.0))
-    monkeypatch.setattr(events, "detect", lambda tel: [Event(tel.clip, 10.0, 11.0, "impact", "sensor", 1)])
+    monkeypatch.setattr(events, "detect", lambda tel, aud=None: [Event(tel.clip, 10.0, 11.0, "impact", "sensor", 1)])
+    monkeypatch.setattr(audio, "features", lambda p: AudioFeatures(p.name, *[np.zeros(60)] * 4))
 
     def extract(path, cache_dir, **kw):
         calls["extract"] += 1
@@ -86,7 +89,7 @@ def test_candidate_sheets_get_own_folders_and_window(src, tmp_path, fakes):
 
 
 def test_rating_zero_events_get_no_candidate_sheet(src, tmp_path, fakes, monkeypatch):
-    monkeypatch.setattr(events, "detect", lambda tel: [Event(tel.clip, 10.0, 11.0, "stopped", "sensor", 0)])
+    monkeypatch.setattr(events, "detect", lambda tel, aud=None: [Event(tel.clip, 10.0, 11.0, "stopped", "sensor", 0)])
     monkeypatch.setattr(classify, "classify_sheets", lambda shs, cache_dir, **kw: [])
     run_analyze(src, tmp_path / "o")
     assert not [d for d, _ in fakes["sheets"] if d.parent.name == "candidates"]
@@ -174,7 +177,7 @@ def test_render_takes_source_dir_from_clips_json(src, tmp_path, fakes, monkeypat
 def test_unconfirmed_crash_is_listed_at_rating_zero_and_cut_leaves_hand_edits_alone(src, tmp_path, fakes, monkeypatch):
     # Haiku crash with no sensor impact nearby is demoted at analyze time (user can re-enable it);
     # cut must not re-demote, or the user's hand edit would lose.
-    monkeypatch.setattr(events, "detect", lambda tel: [])
+    monkeypatch.setattr(events, "detect", lambda tel, aud=None: [])
     monkeypatch.setattr(classify, "classify_sheets",
                         lambda shs, cache_dir, **kw: [FrameLabel(s.clip, 30.0, "crash", 0.9) for s in shs if s.clip == "A.mp4"])
     out = tmp_path / "o"
@@ -185,6 +188,45 @@ def test_unconfirmed_crash_is_listed_at_rating_zero_and_cut_leaves_hand_edits_al
     (out / "labels.csv").write_text((out / "labels.csv").read_text().replace(",crash,0,", ",crash,2,"))
     cli.main(["cut", str(out / "labels.csv")])
     assert len(segments.read_segments_json(out / "segments.json")) == 1
+
+
+def test_analyze_survives_a_clip_without_audio(src, tmp_path, fakes, monkeypatch, capsys):
+    # A GoPro clip with the mic off has no audio stream and ffmpeg fails; that must cost only the talking
+    # detector for that clip, never the sensor events or the rest of the run.
+    seen = {}
+
+    def detect(tel, aud=None):
+        seen[tel.clip] = aud
+        return [Event(tel.clip, 10.0, 11.0, "impact", "sensor", 1)]
+
+    monkeypatch.setattr(events, "detect", detect)
+
+    def features(p):
+        if p.name == "A.mp4":
+            raise RuntimeError("no audio stream")
+        return AudioFeatures(p.name, *[np.zeros(60)] * 4)
+
+    monkeypatch.setattr(audio, "features", features)
+    out = tmp_path / "o"
+    assert run_analyze(src, out, "--no-vision") == 0
+    assert seen["A.mp4"] is None and seen["B.MP4"] is not None
+    assert {e.clip for e in segments.read_labels_csv(out / "labels.csv")} == {"A.mp4", "B.MP4"}
+    assert "A.mp4" in capsys.readouterr().err
+
+
+def test_sensor_talking_moment_replaces_overlapping_haiku_one_in_labels(src, tmp_path, fakes, monkeypatch):
+    # The same moment must not be listed twice for the user to rate: the sensor one has real bounds, the
+    # Haiku one is a 1 s guess. A Haiku talking event somewhere else must survive.
+    monkeypatch.setattr(events, "detect", lambda tel, aud=None: [
+        Event(tel.clip, 28.0, 36.0, "talking_to_camera", "sensor", 2)] if tel.clip == "A.mp4" else [])
+    monkeypatch.setattr(classify, "classify_sheets", lambda shs, cache_dir, **kw: [
+        FrameLabel("A.mp4", t, label, 0.9) for t, label in
+        ((30.0, "talking_to_camera"), (31.0, "cruising"), (50.0, "talking_to_camera"))])
+    out = tmp_path / "o"
+    run_analyze(src, out)
+    rows = segments.read_labels_csv(out / "labels.csv")
+    assert [(e.kind, e.source, e.t0) for e in rows if e.kind == "talking_to_camera"] == [
+        ("talking_to_camera", "sensor", 28.0), ("talking_to_camera", "haiku", 50.0)]
 
 
 def test_cut_kinds_keeps_third_person_cut_separate_and_leaves_default_segments_alone(tmp_path, capsys):

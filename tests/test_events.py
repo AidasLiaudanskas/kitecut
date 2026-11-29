@@ -130,3 +130,94 @@ def test_air_rating_follows_height_like_surfr_so_min_rating_keeps_the_big_jump(m
     segs = segments.build(small + [Event(e.clip, e.t0 + 60, e.t1 + 60, e.kind, e.source, e.rating) for e in big],
                           {tel.clip: 600.0}, {})
     assert [s.rating for s in segs if s.rating >= 3] == [3] and len(segs) == 2
+
+
+def _audio(tel, speech_seconds, p=0.9):
+    from kitecut.types import AudioFeatures
+
+    t = np.arange(0, tel.duration, 1.0)
+    speech = np.where(np.isin(t, speech_seconds), p, 0.0)
+    return AudioFeatures(tel.clip, t, np.zeros(len(t)), np.zeros(len(t)), speech)
+
+
+def test_talking_needs_speech_and_face_widens_to_the_speech_and_rates_two(make_tel):
+    # The user's own words: "audio and face of me". The moment must cover the whole talk (speech started
+    # a second before the face was found), not just the face run, and rank above a bare face (rating 1).
+    tel = make_tel()
+    _faces(tel, [10, 11, 12, 13])
+    found = events.talking(tel, _audio(tel, [9, 10, 11, 12]))
+    assert len(found) == 1
+    e = found[0]
+    assert (e.kind, e.source, e.rating, e.clip) == ("talking_to_camera", "sensor", DEFAULT_RATING["talking_to_camera"], tel.clip)
+    assert e.t0 == 9.0 and e.t1 == 14.0
+    assert "4 s speech" in e.note and e.utc.startswith("2026-11-28T17:00:09")
+
+
+def test_speech_without_a_face_is_not_talking_to_camera(make_tel):
+    # Measured: speech with no face anywhere near was 1-5 s stretches at clip starts, never a long
+    # stretch. Nothing says who is talking or to whom, so it must not become an edit highlight.
+    tel = make_tel()
+    assert events.talking(tel, _audio(tel, range(10, 30))) == []
+
+
+def test_a_face_without_speech_stays_only_a_face(make_tel):
+    # Most face runs (20 of 24 measured) have no VAD speech; those remain plain `face` events.
+    tel = make_tel()
+    _faces(tel, [10, 11, 12])
+    assert events.talking(tel, _audio(tel, [])) == []
+    assert [e.kind for e in events.detect(tel, _audio(tel, []))] == ["face"]
+
+
+def test_one_second_of_speech_is_chance_two_is_a_talk(make_tel):
+    # 12% of face-only seconds reach the speech threshold, so a lone hit inside a 3 s face run is noise.
+    tel = make_tel()
+    _faces(tel, [10, 11, 12])
+    assert events.talking(tel, _audio(tel, [11])) == []
+    assert len(events.talking(tel, _audio(tel, [11, 12]))) == 1
+
+
+def test_speech_threshold_is_applied_to_the_probability(make_tel):
+    tel = make_tel()
+    _faces(tel, [10, 11, 12])
+    assert events.talking(tel, _audio(tel, [10, 11, 12], p=events.SPEECH_PROB_MIN - 0.05)) == []
+    assert len(events.talking(tel, _audio(tel, [10, 11, 12], p=events.SPEECH_PROB_MIN))) == 1
+
+
+def test_speech_only_counts_when_it_is_close_to_the_face_run(make_tel):
+    tel = make_tel()
+    _faces(tel, [10, 11, 12])  # run 10-13; near window is 8-15
+    assert events.talking(tel, _audio(tel, [20, 21, 22])) == []
+    assert events.talking(tel, _audio(tel, [15, 16])) == []  # starts 2 s after the face run ends
+    assert len(events.talking(tel, _audio(tel, [13, 14]))) == 1
+
+
+def test_pauses_in_the_talk_do_not_cut_the_moment_short(make_tel):
+    # Speech seconds of one talk have 1-2 s gaps; the moment must reach the last burst, not stop at the pause.
+    tel = make_tel()
+    _faces(tel, [20, 21])
+    found = events.talking(tel, _audio(tel, [20, 21, 23, 25]))
+    assert [(e.t0, e.t1) for e in found] == [(20.0, 26.0)]
+
+
+def test_two_face_runs_inside_one_talk_are_one_moment(make_tel):
+    # Face detection flickers off for 2+ s mid-sentence; listing two events for one sentence is wrong.
+    tel = make_tel()
+    _faces(tel, [10, 11, 15, 16])
+    found = events.talking(tel, _audio(tel, range(10, 17)))
+    assert [(e.t0, e.t1) for e in found] == [(10.0, 17.0)]
+
+
+def test_detect_without_audio_has_no_talking_events(make_tel):
+    # Clips without usable audio must still get all sensor events.
+    tel = make_tel()
+    _faces(tel, [10, 11, 12])
+    assert [e.kind for e in events.detect(tel)] == ["face"]
+    assert [e.kind for e in events.detect(tel, _audio(tel, [10, 11, 12]))] == ["face", "talking_to_camera"]
+
+
+def test_talking_moment_ends_with_the_clip_not_after_it(make_tel):
+    # Speech is counted in whole seconds; a clip of 12.4 s must not get a moment ending at 13.
+    tel = make_tel(duration=12.4)
+    _faces(tel, [9, 10, 11])
+    found = events.talking(tel, _audio(tel, [10, 11, 12]))
+    assert [e.t1 for e in found] == [12.4]

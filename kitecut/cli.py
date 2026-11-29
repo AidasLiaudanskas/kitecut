@@ -6,7 +6,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from kitecut import classify, events, frames, render, review, segments, surfr, telemetry
+from kitecut import audio, classify, events, frames, render, review, segments, surfr, telemetry
 from kitecut.types import SEMANTIC_KINDS, SENSOR_KINDS
 
 
@@ -53,7 +53,12 @@ def analyze(args) -> None:
     tels, evs = [], []
     for i, path in enumerate(clips, 1):
         tel = telemetry.load(path)
-        found = events.detect(tel)
+        try:
+            aud = audio.features(path)
+        except Exception as err:  # no audio track, ffmpeg or VAD failure: carry on without talking events
+            print(f"warning: {path.name}: no audio analysis ({type(err).__name__}: {err})", file=sys.stderr)
+            aud = None
+        found = events.detect(tel, aud)
         tels.append(tel)
         evs += found
         print(f"[{i}/{len(clips)}] {path.name}: {tel.duration:.0f} s, {len(found)} sensor events")
@@ -73,7 +78,7 @@ def analyze(args) -> None:
             e.utc = tel_by_clip[e.clip].utc_at(e.t0)
         evs += labelled
 
-    evs = segments.demote_unconfirmed_crashes(evs)
+    evs = segments.drop_duplicate_talking(segments.demote_unconfirmed_crashes(evs))
     evs.sort(key=lambda e: (e.clip, e.t0))
     segments.write_labels_csv(out / "labels.csv", evs)
     if not args.no_vision:

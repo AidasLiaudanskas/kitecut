@@ -8,8 +8,9 @@ Conventions
 
 Module entry points (signatures other modules and cli.py rely on)
 - telemetry.load(path: Path) -> ClipTelemetry
-- audio.features(path: Path) -> AudioFeatures
-- events.detect(tel: ClipTelemetry) -> list[Event]            # source="sensor"
+- audio.features(path: Path) -> AudioFeatures                  # raises when the clip has no usable audio
+- events.detect(tel: ClipTelemetry, aud: AudioFeatures | None = None) -> list[Event]   # source="sensor";
+                                                              # aud=None: no talking_to_camera events
 - surfr.load_jumps(csv_path: Path) -> list[Jump]
 - surfr.to_events(jumps: list[Jump], tels: list[ClipTelemetry]) -> list[Event]   # source="surfr"
 - frames.extract(path: Path, cache_dir: Path, fps: float = 1.0, width: int = 768) -> list[Frame]
@@ -38,7 +39,8 @@ from pathlib import Path
 
 import numpy as np
 
-# Event kinds. Sensor detectors emit the first group, Haiku/Surfr the second.
+# Event kinds. Sensor detectors emit the first group, Haiku/Surfr the second. The one exception is
+# talking_to_camera, which the sensor detector also emits (speech from audio next to a face run).
 SENSOR_KINDS = ("impact", "air", "face", "stopped")
 SEMANTIC_KINDS = ("jump_self", "jump_other", "talking_to_camera", "face", "crash")
 # Labels Haiku may give a single frame. "cruising" and "other" are the boring ones.
@@ -107,6 +109,7 @@ class AudioFeatures:
     t: np.ndarray  # (s,) window start, one per second
     rms: np.ndarray  # (s,) overall loudness, dBFS
     wind: np.ndarray  # (s,) energy below 300 Hz, dBFS (wind rumble)
+    speech: np.ndarray  # (s,) 0..1, highest Silero VAD speech probability of any 32 ms chunk in that second
 
 
 @dataclass

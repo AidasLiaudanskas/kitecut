@@ -15,7 +15,8 @@ jump's height and airtime burned in.
 |---|---|---|
 | GPS altitude bumps | GoPro telemetry track (GPMF) | the camera carrier's jumps, height estimate |
 | Accelerometer spikes | GoPro telemetry track | hard landings, crashes |
-| Face detection | GoPro telemetry track | selfie / talking moments |
+| Face detection | GoPro telemetry track | selfie moments |
+| Speech next to a face (Silero VAD) | audio track plus face detection | talking to camera, with real start and end (finds only part of them: wind hides the voice) |
 | Jump log (optional) | Surfr app on a Garmin watch, as CSV | measured height and airtime of the watch wearer's jumps |
 | Frame classification (optional) | Claude Haiku on 1 fps contact sheets | other riders airborne, talking to camera, crashes |
 

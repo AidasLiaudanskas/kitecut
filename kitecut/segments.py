@@ -64,6 +64,20 @@ def demote_unconfirmed_crashes(events: list[Event]) -> list[Event]:
     return events
 
 
+def drop_duplicate_talking(events: list[Event]) -> list[Event]:
+    """Drop Haiku talking_to_camera events that overlap a sensor one in the same clip.
+
+    The sensor moment has real start and end and audio evidence; the Haiku one is a 1-2 s guess at the same
+    moment, and listing both would make the user rate it twice. Haiku talking elsewhere stays.
+    """
+    sensor = [e for e in events if e.kind == "talking_to_camera" and e.source == "sensor"]
+    return [
+        e for e in events
+        if not (e.kind == "talking_to_camera" and e.source == "haiku"
+                and any(s.clip == e.clip and s.t0 < e.t1 and s.t1 > e.t0 for s in sensor))
+    ]
+
+
 def other_carrier_clips(events: list[Event]) -> set[str]:
     """Clips whose camera was carried by someone other than the jump log's owner.
 

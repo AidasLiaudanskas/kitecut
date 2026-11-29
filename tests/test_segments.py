@@ -340,3 +340,17 @@ def test_clip_with_no_logged_jumps_defaults_to_the_wearer():
 def test_haiku_jump_other_is_not_evidence_of_who_holds_the_camera():
     # A rider in frame says nothing about the carrier.
     assert seg.other_carrier_clips([ev(kind="jump_other", source="haiku")]) == set()
+
+
+def test_sensor_talking_moment_replaces_the_haiku_guess_for_the_same_moment():
+    # Same moment twice would be rated twice and shown twice in review. Haiku talking elsewhere, in other
+    # clips, merely touching the moment, or other Haiku kinds must stay.
+    sensor = Event("A.MP4", 28.0, 36.0, "talking_to_camera", "sensor", 2)
+    keep = [
+        Event("A.MP4", 50.0, 52.0, "talking_to_camera", "haiku", 2),
+        Event("A.MP4", 36.0, 37.0, "talking_to_camera", "haiku", 2),  # starts exactly where the moment ends
+        Event("B.MP4", 30.0, 31.0, "talking_to_camera", "haiku", 2),
+        Event("A.MP4", 30.0, 31.0, "face", "haiku", 1),
+    ]
+    dup = Event("A.MP4", 33.0, 40.0, "talking_to_camera", "haiku", 2)
+    assert seg.drop_duplicate_talking([sensor, dup] + keep) == [sensor] + keep

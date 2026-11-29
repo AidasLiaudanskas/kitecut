@@ -105,7 +105,7 @@ Or open `labels.csv` in a spreadsheet or text editor.
 | `air` | GoPro GPS altitude bump | by height, same scale |
 | `impact` | Accelerometer above 4 g | 1 |
 | `face` | GoPro face detection, or Haiku | 1 |
-| `talking_to_camera` | Haiku | 2 |
+| `talking_to_camera` | Speech in the audio next to a GoPro face run (Silero VAD), or Haiku. A Haiku one that overlaps an audio one is not listed twice. | 2 |
 | `crash` | Haiku, kept only with an impact within 2 s | 2, otherwise 0 |
 | `stopped` | GPS speed under 1.5 m/s | 0 (context only) |
 

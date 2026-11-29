@@ -10,17 +10,17 @@ kitecut/
   types.py       THE CONTRACT. Dataclasses, file schemas, every module's entry-point signature,
                  event kinds, default ratings, jump_rating(). Read it first.
   telemetry.py   GoPro GPMF track -> ClipTelemetry (accelerometer, GPS, face). No detection logic.
-  events.py      Sensor detectors: impact, air, face, stopped. Thresholds are constants at the top.
+  events.py      Sensor detectors: impact, air, face, stopped, talking (face + audio speech). Thresholds are constants at the top.
   surfr.py       Jump log CSV -> events. Decides first person vs third person by camera distance.
   frames.py      1 fps keyframe extraction and contact sheets. Caches under the output folder.
   classify.py    Haiku via the `claude` CLI, one sheet per call, cached per sheet.
   segments.py    Events -> padded, merged segments. labels.csv and segments.json I/O. Fusion rules
-                 (ignored Haiku labels, crash confirmation, jump label overlays).
+                 (ignored Haiku labels, crash confirmation, Haiku talking dropped when a sensor one overlaps, jump label overlays).
   track.py       Finds a distant rider against the sky (OpenCV dark-blob heuristic) for the zoom.
   render.py      ffmpeg cut + concat. Stream copy, re-encode, burned-in labels.
   review.py      Local web page for rating events. The only code besides `analyze` that writes labels.csv.
   cli.py         analyze / cut / review / render. Orchestration only: no detection or cutting logic here.
-  audio.py       Per-second loudness and wind-band energy. NOT wired into the pipeline yet.
+  audio.py       Per-second loudness, wind-band energy and Silero VAD speech probability (pysilero-vad, no torch).
 tests/           One test file per module. conftest.py builds synthetic ClipTelemetry.
 docs/USAGE.md    User guide.
 out/             All generated output. Git-ignored.
@@ -94,7 +94,7 @@ answers were approximate and should be spot-checked.
 
 ## Not built yet
 
-- Using `audio.py` features in detection.
+- Using `audio.py` loudness and wind features in detection (only `speech` is used, by `events.talking`).
 - Verifying Haiku `jump_other` calls with denser frames or a crop.
 - A tracker that follows the filmed rider for the whole jump: `track.py` finds them on 20-70% of
   frames and loses them in front of cloud, at the horizon and in sun glare.
