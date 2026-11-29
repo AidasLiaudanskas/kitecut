@@ -134,11 +134,53 @@ A1, A2, B1 = ("A.MP4", 10.0, "jump_self"), ("A.MP4", 30.0, "jump_other"), ("B.MP
 
 
 def test_only_measured_jumps_with_rating_above_zero_are_candidates(hl):
-    # A highlight shows numbers on screen: no measured note, no Surfr source or no rating means no card.
+    # A jump's number is on screen: no measured note, no Surfr source or no rating means no card.
     got = review.candidates(hl)
     assert [(c["clip"], c["t0"]) for c in got] == [("A.MP4", 10.0), ("A.MP4", 30.0), ("B.MP4", 1.0)]
     assert [c["person"] for c in got] == ["first", "third", "first"]
     assert (got[1]["height"], got[1]["airtime"]) == (8.0, 6.0)
+
+
+@pytest.fixture
+def talk(hl):
+    """hl plus talking moments: one rated, one rated out, one face row, and a clip that only has a filmed jump."""
+    evs = segments.read_labels_csv(hl / "labels.csv") + [
+        Event("A.MP4", 20.0, 26.0, "talking_to_camera", "haiku", 2, None, "4 frames"),
+        Event("A.MP4", 45.0, 48.0, "talking_to_camera", "haiku", 0, None, "rated out"),
+        Event("A.MP4", 58.0, 59.0, "face", "sensor", 2, None, "face in view"),
+        Event("C.MP4", 5.0, 9.0, "jump_other", "surfr", 1, None, "watch wearer 40 m from camera, height 4.0 m airtime 3.0 s")]
+    segments.write_labels_csv(hl / "labels.csv", evs)
+    clips = json.loads((hl / "clips.json").read_text())
+    clips["clips"]["C.MP4"] = {"duration": 30.0, "utc_start": None}
+    (hl / "clips.json").write_text(json.dumps(clips))
+    return hl
+
+
+T1 = ("A.MP4", 20.0, "talking_to_camera")
+
+
+def test_talking_to_camera_with_rating_is_a_candidate_without_numbers(talk):
+    # Talking moments belong in a highlight but have no height or airtime; the page must know to skip rank pills.
+    got = {(c["clip"], c["t0"], c["kind"]): c for c in review.candidates(talk)}
+    t = got[T1[0], T1[1], T1[2]]
+    assert (t["person"], t["height"], t["airtime"], t["length"], t["rating"]) == ("talking", None, None, 6.0, 2)
+    assert got["A.MP4", 10.0, "jump_self"]["length"] == 4.0
+    assert ("A.MP4", 45.0, "talking_to_camera") not in got  # rating 0 means the user rejected it
+    assert not [k for k in got if k[2] == "face"]  # face is a sensor cue, not a moment worth showing
+
+
+def test_carrier_other_only_for_clips_with_just_filmed_jumps(talk):
+    # The friend's camera shows someone else jumping: the page flags it so the user is not misled.
+    carrier = {c["clip"]: c["carrier"] for c in review.candidates(talk)}
+    assert carrier == {"A.MP4": "wearer", "B.MP4": "wearer", "C.MP4": "other"}
+
+
+def test_mixed_pick_keeps_order_and_talking_segment_has_no_overlay(talk):
+    # A talking moment resolves like a jump, in picked order, but has no number to burn in.
+    review.save_pick(talk, pick_body(B1, T1, A1))
+    segs = segments.read_segments_json(talk / "highlight" / "segments.json")
+    assert [(s.clip, s.start) for s in segs] == [("B.MP4", 0.0), ("A.MP4", 18.0), ("A.MP4", 8.0)]
+    assert not segs[1].overlays and segs[0].overlays and segs[2].overlays
 
 
 def test_saved_segments_follow_the_chosen_order_not_clip_order(hl):

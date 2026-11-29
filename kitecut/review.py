@@ -23,6 +23,7 @@ from kitecut import segments
 CHUNK = 1 << 20
 HIGHLIGHT_DIR = "highlight"
 JUMP_KINDS = ("jump_self", "jump_other")
+TALKING_KIND = "talking_to_camera"
 DEFAULT_PRE, DEFAULT_POST, DEFAULT_TARGET = 2.0, 1.5, 60.0  # the hand-built highlight used 2 s before, 1.5 s after
 MAX_PAD_S, MAX_TARGET_S, MAX_PICK = 30.0, 3600.0, 200  # sanity limits on what a POST may ask for
 THUMB_T0_TOLERANCE = 0.06  # candidates/ folder names round t0 to 0.1 s, labels.csv to 0.01 s
@@ -75,10 +76,12 @@ def rate(out_dir: Path, body: dict) -> dict:
         raise
     return {"index": index, "rating": rating}
 
-def _measured_events(out_dir: Path) -> list:
-    """Events a highlight can show with numbers on screen: Surfr jumps with a measured note, rating > 0."""
-    return [e for e in segments.read_labels_csv(out_dir / "labels.csv")
-            if e.source == "surfr" and e.kind in JUMP_KINDS and e.rating > 0 and segments.JUMP_NOTE_RE.search(e.note)]
+def _pickable_events(out_dir: Path) -> list:
+    """Events a highlight can use: Surfr jumps with a measured note (numbers go on screen), rating > 0, plus
+    every talking_to_camera event with rating > 0 from any source (no numbers, so no overlay)."""
+    return [e for e in segments.read_labels_csv(out_dir / "labels.csv") if e.rating > 0 and (
+            e.kind == TALKING_KIND
+            or (e.source == "surfr" and e.kind in JUMP_KINDS and segments.JUMP_NOTE_RE.search(e.note)))]
 
 
 def _find_thumb(root: Path, dirs: list[str], clip: str, t0: float, kind: str) -> str | None:
@@ -102,12 +105,16 @@ def candidates(out_dir: Path) -> list[dict]:
     _, clips = load_clips(out_dir)
     root = out_dir / "candidates"
     dirs = sorted(p.name for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
+    other = segments.other_carrier_clips(segments.read_labels_csv(out_dir / "labels.csv"))
     out = []
-    for e in _measured_events(out_dir):
+    for e in _pickable_events(out_dir):
         m = segments.JUMP_NOTE_RE.search(e.note)
-        out.append({"clip": e.clip, "t0": e.t0, "t1": e.t1, "kind": e.kind,
-                    "person": "first" if e.kind == "jump_self" else "third",
-                    "height": float(m[1]), "airtime": float(m[2]), "utc": e.utc, "rating": e.rating,
+        talking = e.kind == TALKING_KIND
+        out.append({"clip": e.clip, "t0": e.t0, "t1": e.t1, "kind": e.kind, "length": round(e.t1 - e.t0, 2),
+                    "person": "talking" if talking else "first" if e.kind == "jump_self" else "third",
+                    "carrier": "other" if e.clip in other else "wearer",
+                    "height": None if talking else float(m[1]), "airtime": None if talking else float(m[2]),
+                    "utc": e.utc, "rating": e.rating,
                     "duration": clips.get(e.clip, {}).get("duration"),
                     "thumb": _find_thumb(root, dirs, e.clip, e.t0, e.kind)})
     return out
@@ -176,14 +183,14 @@ def _resolve_pick(out_dir: Path, pick: dict) -> tuple[list[tuple], list[dict]]:
     _, clips = load_clips(out_dir)
     durations = {c: i["duration"] for c, i in clips.items()}
     utc_starts = {c: i.get("utc_start") for c, i in clips.items()}
-    measured = _measured_events(out_dir)
+    pickable = _pickable_events(out_dir)
     kept, dropped, seen = [], [], set()
     for k in pick["items"]:
-        e = next((e for e in measured if (e.clip, e.kind) == (k["clip"], k["kind"]) and abs(e.t0 - k["t0"]) <= 0.005), None)
+        e = next((e for e in pickable if (e.clip, e.kind) == (k["clip"], k["kind"]) and abs(e.t0 - k["t0"]) <= 0.005), None)
         built = segments.build([e], durations, utc_starts, pick["pre"], pick["post"]) if e and e.clip in durations else []
         if not built:
             dropped.append(k)
-        elif id(e) not in seen:  # the same jump twice would just repeat a clip
+        elif id(e) not in seen:  # the same event twice would just repeat a clip
             seen.add(id(e))
             kept.append((e, built[0]))
     return kept, dropped
@@ -588,22 +595,23 @@ const key=e=>`${e.clip}|${e.t0.toFixed(2)}|${e.kind}`;
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const fmt=t=>Math.floor(t/60)+":"+(t%60).toFixed(1).padStart(4,"0");
 const when=e=>e.utc?new Date(e.utc).toLocaleString([],{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}):"";
-const SORTS={height:e=>e.height,airtime:e=>e.airtime,rating:e=>e.rating,time:e=>e.utc||(e.clip+String(e.t0).padStart(8,"0"))};
+const SORTS={height:e=>e.height??-1,airtime:e=>e.airtime??-1,length:e=>e.length,rating:e=>e.rating,time:e=>e.utc||(e.clip+String(e.t0).padStart(8,"0"))};
 const err=m=>$("err").textContent=m||"";
+const stat=e=>e.height==null?`talking ${e.length.toFixed(1)} s`:`${e.height.toFixed(1)} m ${e.airtime.toFixed(1)} s`;
 function est(e){return Math.min(e.duration||1e9,e.t1+pick.post)-Math.max(0,e.t0-pick.pre)}
 function itemDur(k){return dur.has(k)?dur.get(k):est(by.get(k))}
-function ranking(){ranks={};for(const f of ["height","airtime"]){[...cands].sort((a,b)=>b[f]-a[f]).slice(0,3).forEach((e,i)=>(ranks[key(e)]??={})[f]=i+1)}}
+function ranking(){ranks={};for(const f of ["height","airtime"]){cands.filter(e=>e.height!=null).sort((a,b)=>b[f]-a[f]).slice(0,3).forEach((e,i)=>(ranks[key(e)]??={})[f]=i+1)}}
 function bar(){const id=(n,t,fn)=>{$(n).innerHTML="";t.forEach(x=>{const b=document.createElement("button");b.className="chip"+(fn(x)?" on":"");
 b.textContent=x+(n=="sorts"&&x==sort?(dir<0?" ↓":" ↑"):"");b.onclick=()=>{n=="sorts"?(x==sort?dir=-dir:(sort=x,dir=x=="time"?1:-1)):filt=x;bar();grid()};$(n).append(b)})};
-id("sorts",Object.keys(SORTS),x=>x==sort);id("filts",["all","first","third"],x=>x==filt)}
+id("sorts",Object.keys(SORTS),x=>x==sort);id("filts",["all","first","third","talking"],x=>x==filt)}
 function grid(){const f=SORTS[sort];const l=cands.filter(e=>filt=="all"||e.person==filt).sort((a,b)=>(f(a)>f(b)?1:f(a)<f(b)?-1:0)*dir);
-$("count").textContent=`${l.length} jumps`;const g=$("grid");g.innerHTML="";
+$("count").textContent=`${l.length} items`;const g=$("grid");g.innerHTML="";
 l.forEach(e=>{const k=key(e),i=pick.items.indexOf(k),r=ranks[k]||{};const c=document.createElement("div");
 c.className="card"+(k==cur?" sel":"")+(i>=0?" in":"");
 const img=e.thumb?`<img loading="lazy" src="/thumb/${e.thumb.split("/").map(encodeURIComponent).join("/")}">`:"no thumbnail";
 c.innerHTML=`<div class="th">${img}<span class="pills">${r.height?`<span class="pill">height #${r.height}</span>`:""}${r.airtime?`<span class="pill">air #${r.airtime}</span>`:""}</span>${i>=0?`<span class="num">${i+1}</span>`:""}</div>
-<div class="meta"><div><span class="big">${e.height.toFixed(1)} m</span> <span class="big">${e.airtime.toFixed(1)} s</span> <span class="badge b${e.rating}">${e.rating}</span></div>
-<div class="mut">${e.person} person</div><div class="mut">${esc(e.clip)} ${fmt(e.t0)}</div><div class="mut">${when(e)}</div>
+<div class="meta"><div><span class="big">${stat(e)}</span> <span class="badge b${e.rating}">${e.rating}</span></div>
+<div class="mut">${e.person=="talking"?"talking":e.person+" person"}</div>${e.carrier=="other"?`<div class="mut">friend's camera</div>`:""}<div class="mut">${esc(e.clip)} ${fmt(e.t0)}</div><div class="mut">${when(e)}</div>
 <button>${i>=0?"Remove":"Add"}</button></div>`;
 c.onclick=ev=>{if(ev.target.tagName=="BUTTON"){toggle(k)}else{cur=k;preview(e);grid()}};g.append(c)})}
 function preview(e){const d=e.duration||1e9;seg={a:Math.max(0,e.t0-pick.pre),b:Math.min(d,e.t1+pick.post)};
@@ -615,7 +623,7 @@ function move(i,j){if(j<0||j>=pick.items.length||i==j)return;const [k]=pick.item
 function changed(focus){save();chosen(focus);grid()}
 function chosen(focus){const ol=$("chosen");ol.innerHTML="";let total=0;
 pick.items.forEach((k,i)=>{const e=by.get(k),d=itemDur(k);total+=d;const li=document.createElement("li");li.draggable=true;li.tabIndex=0;li.dataset.k=k;
-li.innerHTML=`<b>${i+1}</b><span class="t">${e.height.toFixed(1)} m ${e.airtime.toFixed(1)} s <span class="mut">${esc(e.clip.replace(/\.MP4$/i,""))} ${fmt(e.t0)}</span></span><span class="mut">${d.toFixed(1)} s</span>
+li.innerHTML=`<b>${i+1}</b><span class="t">${stat(e)} <span class="mut">${esc(e.clip.replace(/\.MP4$/i,""))} ${fmt(e.t0)}</span></span><span class="mut">${d.toFixed(1)} s</span>
 <button title="move up">↑</button><button title="move down">↓</button><button title="remove">✕</button>`;
 const [up,dn,rm]=li.querySelectorAll("button");up.onclick=()=>move(i,i-1);dn.onclick=()=>move(i,i+1);rm.onclick=()=>toggle(k);
 li.onclick=ev=>{if(ev.target.tagName!="BUTTON"){cur=k;preview(e);grid()}};
@@ -626,7 +634,7 @@ li.ondragover=ev=>{ev.preventDefault();li.classList.add("over")};li.ondragleave=
 li.ondrop=ev=>{ev.preventDefault();li.classList.remove("over");const f=dragFrom;dragFrom=null;if(f!==null)move(f,i)};
 ol.append(li)});
 if(focus){[...ol.children].find(li=>li.dataset.k==focus)?.focus()}
-$("total").textContent=`${pick.items.length} jumps · ${total.toFixed(1)} s of ${pick.target} s`;
+$("total").textContent=`${pick.items.length} items · ${total.toFixed(1)} s of ${pick.target} s`;
 const f=$("fill");f.style.width=Math.min(100,100*total/pick.target)+"%";f.className=total>pick.target?"over":""}
 function save(){const my=++seq;$("st").textContent="saving…";err();
 const body={items:pick.items.map(k=>{const e=by.get(k);return{clip:e.clip,t0:e.t0,kind:e.kind}}),pre:pick.pre,post:pick.post,target:pick.target};
@@ -634,11 +642,11 @@ chain=chain.then(async()=>{const r=await fetch("/api/highlight/pick",{method:"PO
 const j=await r.json();if(!r.ok)throw new Error(j.error);
 if(my===seq){dur=new Map(j.items.map(i=>[`${i.clip}|${i.t0.toFixed(2)}|${i.kind}`,i.duration]));$("st").textContent="saved";dropped(j.dropped);chosen()}})
 .catch(x=>{$("st").textContent="not saved";err(x.message)})}
-function dropped(d){$("drop").textContent=d.length?`${d.length} picked jump(s) no longer in labels.csv were dropped: ${d.map(k=>k.clip+" "+k.t0.toFixed(1)).join(", ")}`:""}
+function dropped(d){$("drop").textContent=d.length?`${d.length} picked item(s) no longer in labels.csv were dropped: ${d.map(k=>k.clip+" "+k.t0.toFixed(1)).join(", ")}`:""}
 function num(id,name,lo,hi){const el=$(id);el.value=pick[name];el.onchange=()=>{const n=parseFloat(el.value);
 if(!(n>=lo&&n<=hi)){el.value=pick[name];return}pick[name]=n;dur=new Map();if(cur&&seg){const e=by.get(cur);seg.a=Math.max(0,e.t0-pick.pre);seg.b=Math.min(e.duration||1e9,e.t1+pick.post)}changed()}}
 $("topn").onclick=()=>{const n=Math.max(1,Math.min(50,parseInt($("n").value)||6));
-pick.items=[...cands].sort((a,b)=>b.height-a.height).slice(0,n).map(key);changed()};
+pick.items=cands.filter(e=>e.height!=null).sort((a,b)=>b.height-a.height).slice(0,n).map(key);changed()};
 $("clear").onclick=()=>{pick.items=[];changed()};
 $("go").onclick=async()=>{err();await chain;try{const r=await fetch("/api/highlight/render",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
 const j=await r.json();if(!r.ok)throw new Error(j.error);poll()}catch(x){err(x.message)}};

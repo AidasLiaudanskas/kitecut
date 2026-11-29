@@ -61,9 +61,10 @@ needs a browser that decodes HEVC (Safari does; Chrome does on Apple silicon).
 ### Highlight picker
 
 The review server has a second page, `http://127.0.0.1:8765/highlight`, linked from the rating page
-(and back). It lists every measured jump (a Surfr jump with a height and airtime, rating above 0)
-as a card with its contact sheet, height, airtime, first or third person, clip, time and rating.
-Sort by height, airtime, rating or time; filter first or third person. The three highest jumps by
+(and back). It lists every measured jump (a Surfr jump with a height and airtime, rating above 0) and every
+talking-to-camera moment rated above 0, as a card with its contact sheet, height and airtime (jumps) or
+length (talking), first or third person, clip, time and rating. Clips filmed from a friend's camera say
+"friend's camera". Sort by height, airtime, length, rating or time; filter first, third or talking. The three highest jumps by
 height and by airtime carry a badge.
 
 Click a card to play that jump on a loop, from the "before" seconds ahead of takeoff to the "after"
