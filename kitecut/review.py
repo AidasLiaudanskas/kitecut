@@ -26,6 +26,7 @@ JUMP_KINDS = ("jump_self", "jump_other")
 TALKING_KIND = "talking_to_camera"
 DEFAULT_PRE, DEFAULT_POST, DEFAULT_TARGET = 2.0, 1.5, 60.0  # the hand-built highlight used 2 s before, 1.5 s after
 MAX_PAD_S, MAX_TARGET_S, MAX_PICK = 30.0, 3600.0, 200  # sanity limits on what a POST may ask for
+TALK_AFTER_LANDING_S = 20.0  # the user comments to the camera right after landing; a comment starting later is a different scene
 THUMB_T0_TOLERANCE = 0.06  # candidates/ folder names round t0 to 0.1 s, labels.csv to 0.01 s
 
 
@@ -101,11 +102,26 @@ def _find_thumb(root: Path, dirs: list[str], clip: str, t0: float, kind: str) ->
     return None
 
 
+def _talk_after(e, events: list) -> dict | None:
+    """A first-person jump's follow-up comment: talking_to_camera or face rows (rating > 0, any source) in the same
+    clip that end at or after the landing and start within TALK_AFTER_LANDING_S of it. Offsets are seconds from landing."""
+    if e.kind != "jump_self":
+        return None  # after a filmed jump a face is the camera holder, not the jumper
+    near = [x for x in events if x.clip == e.clip and x.kind in (TALKING_KIND, "face") and x.rating > 0
+            and x.t1 >= e.t1 and x.t0 <= e.t1 + TALK_AFTER_LANDING_S]
+    if not near:
+        return None
+    return {"kind": "talking" if any(x.kind == TALKING_KIND for x in near) else "face",
+            "start": round(max(0.0, min(x.t0 for x in near) - e.t1), 1),
+            "end": round(max(x.t1 for x in near) - e.t1, 1)}
+
+
 def candidates(out_dir: Path) -> list[dict]:
     _, clips = load_clips(out_dir)
     root = out_dir / "candidates"
     dirs = sorted(p.name for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
-    other = segments.other_carrier_clips(segments.read_labels_csv(out_dir / "labels.csv"))
+    events = segments.read_labels_csv(out_dir / "labels.csv")
+    other = segments.other_carrier_clips(events)
     out = []
     for e in _pickable_events(out_dir):
         m = segments.JUMP_NOTE_RE.search(e.note)
@@ -114,7 +130,7 @@ def candidates(out_dir: Path) -> list[dict]:
                     "person": "talking" if talking else "first" if e.kind == "jump_self" else "third",
                     "carrier": "other" if e.clip in other else "wearer",
                     "height": None if talking else float(m[1]), "airtime": None if talking else float(m[2]),
-                    "utc": e.utc, "rating": e.rating,
+                    "utc": e.utc, "rating": e.rating, "talk_after": None if talking else _talk_after(e, events),
                     "duration": clips.get(e.clip, {}).get("duration"),
                     "thumb": _find_thumb(root, dirs, e.clip, e.t0, e.kind)})
     return out
@@ -547,6 +563,7 @@ main{flex:1;display:flex;min-height:0}
 .th{position:relative;flex:none;aspect-ratio:6/5;background:#000;color:#999;display:flex;align-items:center;justify-content:center;font-size:12px}
 .th img{width:100%;height:100%;object-fit:cover;object-position:top}
 .pills{position:absolute;left:4px;top:4px;display:flex;flex-direction:column;gap:2px;align-items:flex-start}
+.pill.talk{background:#a5338f}
 .pill{background:rgba(0,0,0,.72);color:#fff;border-radius:4px;padding:0 5px;font-size:11px;font-weight:700}
 .num{position:absolute;right:4px;top:4px;background:var(--r3);color:#fff;border-radius:50%;min-width:22px;height:22px;text-align:center;line-height:22px;font-weight:700}
 .meta{flex:none;padding:6px 8px;display:flex;flex-direction:column;gap:2px}
@@ -566,6 +583,7 @@ input[type=number]{width:62px;background:var(--bg);color:inherit;border:1px soli
 #chosen{list-style:none;margin:0;padding:0;min-height:90px;flex:none;border:1px solid var(--line);border-radius:6px}
 #chosen li{display:flex;flex-wrap:wrap;gap:2px 6px;align-items:center;padding:4px 6px;border-bottom:1px solid var(--line);cursor:grab}
 #chosen .pp{flex:0 0 100%;display:flex;gap:6px;align-items:center;padding-left:18px;font-size:12px;color:var(--mut)}
+#chosen .pp .tk{padding:0 6px;font-size:12px}
 #chosen .pp input{width:52px;padding:0 3px;font-size:12px}
 #chosen .pp input.own{color:var(--r3);border-color:var(--r3);font-weight:700}
 #chosen li:focus{outline:2px solid var(--r3);outline-offset:-2px}
@@ -579,7 +597,7 @@ input[type=number]{width:62px;background:var(--bg);color:inherit;border:1px soli
 </style></head><body>
 <header><a href="/">rating page</a>
 <span class="row" id="sorts"></span><span class="row" id="filts"></span><span class="mut" id="count"></span>
-<span class="sp mut">click a card to preview it · Add puts it in the highlight · Alt+up/down moves a chosen item</span></header>
+<span class="sp mut">click a card to preview it · Add puts it in the highlight · +talk extends a jump over the comment after it · Alt+up/down moves a chosen item</span></header>
 <main><div id="grid"></div>
 <aside>
 <video id="v" controls muted></video>
@@ -614,13 +632,13 @@ function itemDur(k){if(dur.has(k))return dur.get(k);const w=win(k);return w.b-w.
 function ranking(){ranks={};for(const f of ["height","airtime"]){cands.filter(e=>e.height!=null).sort((a,b)=>b[f]-a[f]).slice(0,3).forEach((e,i)=>(ranks[key(e)]??={})[f]=i+1)}}
 function bar(){const id=(n,t,fn)=>{$(n).innerHTML="";t.forEach(x=>{const b=document.createElement("button");b.className="chip"+(fn(x)?" on":"");
 b.textContent=x+(n=="sorts"&&x==sort?(dir<0?" ↓":" ↑"):"");b.onclick=()=>{n=="sorts"?(x==sort?dir=-dir:(sort=x,dir=x=="time"?1:-1)):filt=x;bar();grid()};$(n).append(b)})};
-id("sorts",Object.keys(SORTS),x=>x==sort);id("filts",["all","first","third","talking"],x=>x==filt)}
-function grid(){const f=SORTS[sort];const l=cands.filter(e=>filt=="all"||e.person==filt).sort((a,b)=>(f(a)>f(b)?1:f(a)<f(b)?-1:0)*dir);
+id("sorts",Object.keys(SORTS),x=>x==sort);id("filts",["all","first","third","talking","talk after"],x=>x==filt)}
+function grid(){const f=SORTS[sort];const l=cands.filter(e=>filt=="all"||(filt=="talk after"?e.talk_after:e.person==filt)).sort((a,b)=>(f(a)>f(b)?1:f(a)<f(b)?-1:0)*dir);
 $("count").textContent=`${l.length} items`;const g=$("grid");g.innerHTML="";
 l.forEach(e=>{const k=key(e),i=pick.items.indexOf(k),r=ranks[k]||{};const c=document.createElement("div");
 c.className="card"+(k==cur?" sel":"")+(i>=0?" in":"");
 const img=e.thumb?`<img loading="lazy" src="/thumb/${e.thumb.split("/").map(encodeURIComponent).join("/")}">`:"no thumbnail";
-c.innerHTML=`<div class="th">${img}<span class="pills">${r.height?`<span class="pill">height #${r.height}</span>`:""}${r.airtime?`<span class="pill">air #${r.airtime}</span>`:""}</span>${i>=0?`<span class="num">${i+1}</span>`:""}</div>
+c.innerHTML=`<div class="th">${img}<span class="pills">${r.height?`<span class="pill">height #${r.height}</span>`:""}${r.airtime?`<span class="pill">air #${r.airtime}</span>`:""}${e.talk_after?`<span class="pill talk">${e.talk_after.kind} +${Math.round(e.talk_after.start)} s</span>`:""}</span>${i>=0?`<span class="num">${i+1}</span>`:""}</div>
 <div class="meta"><div><span class="big">${stat(e)}</span> <span class="badge b${e.rating}">${e.rating}</span></div>
 <div class="mut">${e.person=="talking"?"talking":e.person+" person"}</div>${e.carrier=="other"?`<div class="mut">friend's camera</div>`:""}<div class="mut">${esc(e.clip)} ${fmt(e.t0)}</div><div class="mut">${when(e)}</div>
 <button>${i>=0?"Remove":"Add"}</button></div>`;
@@ -636,8 +654,9 @@ function chosen(focus){const ol=$("chosen");ol.innerHTML="";let total=0;
 pick.items.forEach((k,i)=>{const e=by.get(k),d=itemDur(k);total+=d;const li=document.createElement("li");li.draggable=true;li.tabIndex=0;li.dataset.k=k;
 li.innerHTML=`<b>${i+1}</b><span class="t">${stat(e)} <span class="mut">${esc(e.clip.replace(/\.MP4$/i,""))} ${fmt(e.t0)}</span></span><span class="mut d"></span>
 <button title="move up">↑</button><button title="move down">↓</button><button title="remove">✕</button>
-<div class="pp">before <input type="number" step="0.5" min="0" max="30" data-f="pre"> after <input type="number" step="0.5" min="0" max="30" data-f="post"> s <button class="rs" title="back to the default before/after">reset</button></div>`;
-const [up,dn,rm,rs]=li.querySelectorAll("button");up.onclick=()=>move(i,i-1);dn.onclick=()=>move(i,i+1);rm.onclick=()=>toggle(k);
+<div class="pp">before <input type="number" step="0.5" min="0" max="30" data-f="pre"> after <input type="number" step="0.5" min="0" max="30" data-f="post"> s <button class="rs" title="back to the default before/after">reset</button>${e.talk_after?`<button class="tk" title="extend to the end of the comment">+talk</button>`:""}</div>`;
+const [up,dn,rm,rs,tk]=li.querySelectorAll("button");
+if(tk)tk.onclick=()=>{(own[k]??={}).post=Math.min(30,Math.ceil(e.talk_after.end+1));dur.delete(k);if(cur==k)seg={...seg,...win(k)};save();fill()};up.onclick=()=>move(i,i-1);dn.onclick=()=>move(i,i+1);rm.onclick=()=>toggle(k);
 rs.onclick=()=>{delete own[k];dur.delete(k);if(cur==k)seg={...seg,...win(k)};save();fill()};
 li.querySelectorAll("input").forEach(inp=>{const n=inp.dataset.f;
 inp.onfocus=()=>li.draggable=false;inp.onblur=()=>li.draggable=true;

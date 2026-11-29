@@ -74,6 +74,10 @@ running order: drag items, or use the arrow buttons, or Alt+up/down on a focused
 item's length and the total against the target (default 60 s). "Start from top" fills it with the N
 highest jumps.
 
+A first-person jump with talking or a face in the 20 s after landing shows a "talking +8 s" or "face +5 s"
+pill (offset from landing); the "talk after" filter lists only those. In the chosen list, "+talk" sets that
+item's own "after" to cover the comment (up to 30 s), so jump and comment are one clip.
+
 Every change is saved at once to `highlight/pick.json` and `highlight/segments.json` in the output
 folder (one segment per jump, in your order, with its label). A jump that is no longer in
 `labels.csv` is dropped, with a note. The page never writes `labels.csv`.

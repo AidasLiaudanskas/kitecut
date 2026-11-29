@@ -376,3 +376,51 @@ def test_rendered_output_is_served_only_when_it_exists(hl):
     (hl / "highlight").mkdir()
     (hl / "highlight" / "highlight.mp4").write_bytes(b"x")
     assert review.highlight_output(hl).read_bytes() == b"x"
+
+
+@pytest.fixture
+def after(hl):
+    """hl's first-person jump A 10-14 s (landing 14 s) with events to probe the talk-after window."""
+    def add(*evs):
+        segments.write_labels_csv(hl / "labels.csv", segments.read_labels_csv(hl / "labels.csv") + list(evs))
+        return {(c["clip"], c["t0"]): c["talk_after"] for c in review.candidates(hl)}
+    return add
+
+
+def test_talking_after_landing_marks_the_jump_with_offsets_from_landing(after):
+    # The user comments right after landing: the page needs to know how far to extend the clip (landing 14 s).
+    got = after(Event("A.MP4", 22.0, 27.5, "talking_to_camera", "haiku", 2, None, ""))
+    assert got["A.MP4", 10.0] == {"kind": "talking", "start": 8.0, "end": 13.5}
+
+
+def test_face_alone_is_kind_face_and_talking_wins_when_both(after):
+    got = after(Event("A.MP4", 19.0, 21.0, "face", "sensor", 1, None, ""))
+    assert got["A.MP4", 10.0] == {"kind": "face", "start": 5.0, "end": 7.0}
+    got = after(Event("A.MP4", 25.0, 30.0, "talking_to_camera", "haiku", 1, None, ""))
+    assert got["A.MP4", 10.0] == {"kind": "talking", "start": 5.0, "end": 16.0}
+
+
+def test_event_starting_after_the_window_does_not_count(after):
+    # TALK_AFTER_LANDING_S bounds "right after landing": 21 s later is a different scene, 20 s is still in.
+    assert after(Event("A.MP4", 35.0, 38.0, "talking_to_camera", "haiku", 2, None, ""))["A.MP4", 10.0] is None
+    assert after(Event("A.MP4", 34.0, 38.0, "talking_to_camera", "haiku", 2, None, ""))["A.MP4", 10.0] is not None
+
+
+def test_rejected_talking_does_not_count(after):
+    # Rating 0 means the user rejected it; it must not extend a clip.
+    assert after(Event("A.MP4", 20.0, 24.0, "talking_to_camera", "haiku", 0, None, ""))["A.MP4", 10.0] is None
+
+
+def test_talking_overlapping_the_landing_starts_at_zero(after):
+    # Talk that began during the jump still covers the landing: offset is clamped, not negative.
+    assert after(Event("A.MP4", 12.0, 18.0, "talking_to_camera", "haiku", 2, None, ""))["A.MP4", 10.0]["start"] == 0.0
+
+
+def test_filmed_jumps_and_talking_cards_never_get_talk_after(after):
+    # After a filmed (jump_other) jump a face is the camera holder, not the jumper; talking cards are not jumps.
+    got = after(Event("A.MP4", 36.0, 40.0, "talking_to_camera", "haiku", 2, None, ""))
+    assert got["A.MP4", 30.0] is None and got["A.MP4", 36.0] is None
+
+
+def test_talking_in_another_clip_does_not_count(after):
+    assert after(Event("B.MP4", 20.0, 24.0, "talking_to_camera", "haiku", 2, None, ""))["A.MP4", 10.0] is None
