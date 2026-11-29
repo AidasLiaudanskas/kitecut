@@ -17,7 +17,8 @@ PREVIEW_SHORT_SIDE = 1080  # preview exists to make review renders fast: short s
 PREVIEW_BITRATE = "12M"  # about 60M scaled by the pixel ratio (1080p vs 2160p), rounded up
 PREVIEW_SCALE = f"scale='if(gt(iw,ih),-2,{PREVIEW_SHORT_SIDE})':'if(gt(iw,ih),{PREVIEW_SHORT_SIDE},-2)'"
 PREVIEW_DECODE = ["-hwaccel", "videotoolbox"]  # measured: 4K HEVC decode on the media engine, 7.2 s -> 5.6 s for a 12 s piece
-ZOOM_MIN_DETECTIONS = 5  # a couple of stray blobs must not steer the picture: below this the piece is a plain preview
+ZOOM_MIN_DETECTIONS = 10  # stray blobs must not steer the picture: wrong shots (hands, kite, spray) had 5 and 7, right ones 15+
+ZOOM_LEAD_S = 2.0  # the rider is visible on the approach, so tracking starts this long before the label
 ZOOM_SAMPLE_FPS = 5.0  # tracker sampling rate
 ZOOM_PAD_S = 0.5  # the rider is still inside the crop just before/after the tracker has them
 ZOOM_MIN_PLAIN_S = 0.5  # a plain leftover shorter than this is absorbed into the zoom: no flash-cuts
@@ -126,15 +127,22 @@ def _zoom_plan(src: Path, seg: Segment, frame: tuple[int, int], cmd_file: Path) 
     if crop != (round(w * scale), round(h * scale)):
         print(f"{tag} not zoomed, half of {w}x{h} is not the preview size")
         return [(seg, None)]
-    pts = track.locate(src, seg.start, seg.end, ZOOM_SAMPLE_FPS)
-    sampled = max(1, round((seg.end - seg.start) * ZOOM_SAMPLE_FPS))
-    if len(pts) < ZOOM_MIN_DETECTIONS:
-        print(f"{tag} not zoomed, only {len(pts)} detections out of {sampled} sampled frames")
+    if not seg.overlays:
+        print(f"{tag} not zoomed, no measured jump (no label window to track in)")
         return [(seg, None)]
-    a = max(seg.start, min(p[0] for p in pts) - ZOOM_PAD_S)
-    b = min(seg.end, max(p[0] for p in pts) + ZOOM_PAD_S)
-    a, b = (seg.start if a - seg.start < ZOOM_MIN_PLAIN_S else a), (seg.end if seg.end - b < ZOOM_MIN_PLAIN_S else b)
-    print(f"{tag} zoomed {a:.2f}-{b:.2f}, {len(pts)} detections out of {sampled} sampled frames")
+    # Track only the logged jump: elsewhere the tracker locks onto the camera carrier's hands, own kite or spray.
+    wa = max(seg.start, min(o["t0"] for o in seg.overlays) - ZOOM_LEAD_S)
+    wb = min(seg.end, max(o["t1"] for o in seg.overlays))
+    wa, wb = (seg.start if wa - seg.start < ZOOM_MIN_PLAIN_S else wa), (seg.end if seg.end - wb < ZOOM_MIN_PLAIN_S else wb)
+    pts = track.locate(src, wa, wb, ZOOM_SAMPLE_FPS)
+    sampled = max(1, round((wb - wa) * ZOOM_SAMPLE_FPS))
+    if len(pts) < ZOOM_MIN_DETECTIONS:
+        print(f"{tag} not zoomed, only {len(pts)} detections out of {sampled} sampled frames in {wa:.2f}-{wb:.2f}")
+        return [(seg, None)]
+    a = max(wa, min(p[0] for p in pts) - ZOOM_PAD_S)
+    b = min(wb, max(p[0] for p in pts) + ZOOM_PAD_S)
+    a, b = (wa if a - wa < ZOOM_MIN_PLAIN_S else a), (wb if wb - b < ZOOM_MIN_PLAIN_S else b)
+    print(f"{tag} zoomed {a:.2f}-{b:.2f}, {len(pts)} detections out of {sampled} sampled frames in {wa:.2f}-{wb:.2f}")
     zoomed = _sub(seg, a, b)
     cmd_file.write_text(zoom_commands(track.smooth(pts, a, b, ZOOM_PATH_FPS), zoomed, crop, frame))
     return [(sub, (cmd_file, *crop) if sub is zoomed else None)

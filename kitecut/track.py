@@ -101,7 +101,7 @@ def decode(path: Path, t0: float, t1: float, fps: float, scale: float = 0.5):
         "ffmpeg", "-v", "error", "-ss", f"{t0:.3f}", "-t", f"{t1 - t0:.3f}", "-i", str(path),
         "-vf", f"fps={fps},scale={w}:{h}:flags=area", "-pix_fmt", "gray", "-f", "rawvideo", "-",
     ]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)  # corrupt packets in a source are decoder noise here: the frame count is unchanged
     try:
         k = 0
         while True:

@@ -112,7 +112,7 @@ uv run kitecut render out/trip/segments.json --min-rating 2
 | `--reencode` | Frame-exact cuts. About realtime on Apple silicon. |
 | `--labels` | Burn each jump's height and airtime into the picture. Implies `--reencode`. |
 | `--preview` | Fast review render: short side scaled to 1080 px (portrait 1080x1920), 12 Mbps. Implies `--reencode`; combines with `--labels`. |
-| `--zoom` | In third-person jump segments (`jump_other`), follow the rider with a 2x crop (1080x1920 cut from the 2160x3840 frame, no upscaling). Implies `--preview`: the output is 1080x1920 either way, so zoomed and plain pieces join. Segments where the tracker finds fewer than 5 detections render as a normal preview. One line per segment says what happened. |
+| `--zoom` | In third-person shots with a logged jump, follow the rider with a 2x crop (1080x1920 cut from the 2160x3840 frame, no upscaling) while the tracker has them, and show the full picture before and after. Implies `--preview`. Shots without a logged jump, or with fewer than 10 detections around it, are not zoomed. One line per segment says what happened. |
 
 Without `--reencode` the video is stream-copied: lossless and finished in seconds, but each
 segment starts up to 1 second early because cuts can only begin on a keyframe.
