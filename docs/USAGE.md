@@ -98,6 +98,7 @@ uv run kitecut render out/trip/segments.json --min-rating 2
 | `--min-rating N` | Keep segments rated N or higher. Default 1. |
 | `--reencode` | Frame-exact cuts. About realtime on Apple silicon. |
 | `--labels` | Burn each jump's height and airtime into the picture. Implies `--reencode`. |
+| `--preview` | Fast review render: short side scaled to 1080 px (portrait 1080x1920), 12 Mbps. Implies `--reencode`; combines with `--labels`. |
 
 Without `--reencode` the video is stream-copied: lossless and finished in seconds, but each
 segment starts up to 1 second early because cuts can only begin on a keyframe.

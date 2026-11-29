@@ -21,7 +21,8 @@ Module entry points (signatures other modules and cli.py rely on)
 - segments.write_labels_csv / read_labels_csv(path)   <-> list[Event]
 - segments.write_segments_json / read_segments_json(path)  <-> list[Segment]
 - render.render(segments: list[Segment], source_dir: Path, out_path: Path,
-                min_rating: int = 1, reencode: bool = False) -> Path
+                min_rating: int = 1, reencode: bool = False, labels: bool = False,
+                preview: bool = False) -> Path
 
 File schemas
 - labels.csv   header: clip,t0,t1,kind,rating,source,utc,note     (one Event per row; user edits it)

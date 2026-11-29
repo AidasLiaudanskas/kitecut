@@ -117,7 +117,7 @@ def render_cmd(args) -> None:
     segs = segments.read_segments_json(seg_path)
     out = Path(args.output) if args.output else seg_path.parent / "highlight.mp4"
     try:
-        result = render.render(segs, source_dir, out, args.min_rating, args.reencode, args.labels)
+        result = render.render(segs, source_dir, out, args.min_rating, args.reencode, args.labels, args.preview)
     except (ValueError, FileNotFoundError) as err:
         raise CliError(str(err))
     print(f"{result} ({render.probe_duration(result):.1f} s)")
@@ -148,6 +148,7 @@ def main(argv=None) -> int:
     r.add_argument("--min-rating", type=int, default=1)
     r.add_argument("--reencode", action="store_true")
     r.add_argument("--labels", action="store_true", help="burn jump height/airtime labels into the video (implies --reencode)")
+    r.add_argument("--preview", action="store_true", help="fast 1080p review render (implies --reencode)")
     r.set_defaults(func=render_cmd)
 
     args = ap.parse_args(argv)

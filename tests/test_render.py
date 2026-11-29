@@ -66,6 +66,53 @@ def test_labels_false_leaves_commands_unchanged():
         assert a == render.cut_cmd(Path("/src/A.MP4"), S(1.5, 3.7), Path("/o/p.mp4"), re_)
 
 
+def test_labels_without_preview_leave_commands_unchanged():
+    # Preview is opt-in: the full-resolution labelled command must stay exactly as before (no scale, no hwaccel, 60M).
+    seg = Segment("A.MP4", 100.0, 110.0, overlays=[{"t0": 103.0, "t1": 106.0, "text": "x"}])
+    a = render.cut_cmd(Path("/src/A.MP4"), seg, Path("/o/p.mp4"), True, [Path("/t/l.png")], 200)
+    assert a == render.cut_cmd(Path("/src/A.MP4"), seg, Path("/o/p.mp4"), True, [Path("/t/l.png")], 200, preview=False)
+    s = " ".join(a)
+    assert "scale" not in s and "-hwaccel" not in s and "-b:v 60M" in s
+
+
+def test_preview_scales_short_side_to_1080_for_portrait_and_landscape():
+    # Preview exists to make review renders fast: the short side of the upright picture is 1080 whatever the
+    # orientation, so the filter must decide by iw/ih (after autorotate), never hardcode one orientation.
+    s = " ".join(render.cut_cmd(Path("/src/A.MP4"), S(1.5, 3.7), Path("/o/p.mp4"), True, preview=True))
+    assert "-vf scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)'" in s
+    assert "-b:v 12M" in s and "60M" not in s
+
+
+def test_preview_scales_before_labels_so_overlay_runs_on_small_frames():
+    seg = Segment("A.MP4", 100.0, 110.0, overlays=[{"t0": 103.0, "t1": 106.0, "text": "x"}])
+    cmd = render.cut_cmd(Path("/src/A.MP4"), seg, Path("/o/p.mp4"), True, [Path("/t/l.png")], 200, preview=True)
+    graph = cmd[cmd.index("-filter_complex") + 1]
+    assert graph.index("scale") < graph.index("overlay") and "[v0][1:v]overlay" in graph
+    assert "-map [v1]" in " ".join(cmd) and "between(t,3.000,6.000)" in graph
+
+
+def test_preview_decodes_on_hardware_before_the_input():
+    cmd = render.cut_cmd(Path("/src/A.MP4"), S(1.5, 3.7), Path("/o/p.mp4"), True, preview=True)
+    assert cmd.index("-hwaccel") < cmd.index("-i")  # an input option: after -i it would apply to the output
+
+
+def test_preview_forces_reencode_and_sizes_labels_for_the_output(tmp_path, monkeypatch):
+    # Stream copy cannot scale. Labels are sized from the OUTPUT height (1920 for a 2160x3840 upright source),
+    # so they keep the same fraction of the picture as in the full-resolution render.
+    (tmp_path / "A.MP4").write_bytes(b"x")
+    monkeypatch.setattr(render, "display_size", lambda p: (2160, 3840))
+    monkeypatch.setattr(render, "probe_duration", lambda p: 1.0)
+    fonts, cmds = [], []
+    monkeypatch.setattr(render, "label_png", lambda text, px, out: fonts.append(px))
+    monkeypatch.setattr(render, "_run", cmds.append)
+    seg = Segment("A.MP4", 0, 1, overlays=[{"t0": 0, "t1": 1, "text": "x"}])
+    for kw in ({}, {"preview": True}):
+        render.render([seg], tmp_path, tmp_path / "o" / "o.mp4", labels=True, **kw)
+    assert fonts == [round(render.LABEL_FONT_FRAC * 3840), round(render.LABEL_FONT_FRAC * 1920)]
+    render.render([S(0, 1)], tmp_path, tmp_path / "o" / "p.mp4", preview=True)
+    assert "hevc_videotoolbox" in cmds[-2] and "copy" not in cmds[-2]  # [-2] is the cut, [-1] the concat
+
+
 def test_labels_without_font_fails_clearly_before_touching_disk(tmp_path, monkeypatch):
     monkeypatch.setattr(render, "LABEL_FONT", tmp_path / "nofont.ttf")
     with pytest.raises(FileNotFoundError, match="label font"):
