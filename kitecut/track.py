@@ -235,10 +235,179 @@ def pick_track(frames: list[tuple[float, list[Blob]]]) -> list[tuple[float, Blob
     return chain if len(chain) >= MIN_TRACK_LEN else []
 
 
+# --- continuing a confident track --------------------------------------------------------
+#
+# The strict detector needs a smooth sky ring, so it drops the rider as soon as they descend in front
+# of cloud or onto the horizon, although they stay plainly visible. Once a confident track exists the
+# rider is followed from its ends and across its gaps with a much weaker test, which is affordable
+# because it only looks near where the rider just was. Measured on a typical rider, the matched
+# filter "thin dark figure on a brighter surround" peaks at 100-140 where the strict ring test fails,
+# and the best clutter peak in the same search circle is about 40-55.
+
+DENSE_FACTOR = 2  # frames decoded per strict sample: the camera swings, so follow at twice the strict rate
+CONT_MIN_RESP = 50  # matched-filter response (grey levels) a followed rider must keep
+CONT_SCALES = (6, 9, 13)  # centre heights in half-res px: the response drops fast when the box is far from the rider's size
+CONT_RADIUS_PX = 250  # full-res search radius around the predicted position
+CONT_RADIUS_GROW_PX = 80  # added per consecutive missed frame
+CONT_RADIUS_MAX_PX = 400  # cap: a wider net after misses is how a follower ends up on the kite
+CONT_MAX_MISS = 5  # dense frames without a rider before the follower gives up
+CONT_MAX_WIDTH_GROWTH = 1.8  # a dark run wider than this times the rider's width (+8 px) is the kite or gear
+CONT_MIN_CHAIN = 10  # strict detections needed before a track is extended: weaker chains were hands, kites and spray
+CONT_MIN_NCC = 0.4  # shape match with the last accepted patch: rider to rider 0.55-0.86, rider to kite 0.1-0.3
+CONT_AGREE_PX = 200  # forward and backward followers must agree this closely inside a gap
+
+
+def _resp_map(g: np.ndarray, ch: int) -> np.ndarray:
+    """Surround mean minus centre mean for a centre box ch tall and ch/3 wide: high on thin dark figures."""
+    cw = max(2, round(ch / 3))
+    sw, sh = cw + 8, ch + 10
+    c = cv2.boxFilter(g, -1, (cw, ch))
+    s = cv2.boxFilter(g, -1, (sw, sh))
+    nc, ns = cw * ch, sw * sh
+    return (s * ns - c * nc) / (ns - nc) - c
+
+
+def _dark_width(g: np.ndarray, x: int, y: int, resp: float) -> float | None:
+    """Median width in px of the dark run through (x, y) over 7 rows; None if the peak is not dark enough."""
+    H, W = g.shape
+    x0, x1 = max(0, x - 24), min(W, x + 25)
+    rows = g[max(0, y - 3):y + 4, x0:x1]
+    thr = g[max(0, y - 3):y + 4, max(0, x - 1):x + 2].mean() + 0.5 * resp  # halfway between rider and surround
+    widths = []
+    for row in rows:
+        d = row < thr
+        cx = min(max(x - x0, 0), len(d) - 1)
+        if not d[cx]:
+            continue
+        lo = hi = cx
+        while lo > 0 and d[lo - 1]:
+            lo -= 1
+        while hi < len(d) - 1 and d[hi + 1]:
+            hi += 1
+        widths.append(hi - lo + 1)
+    return float(np.median(widths)) if widths else None
+
+
+PATCH_HW, PATCH_HH, PATCH_SHIFT = 9, 18, 3  # half-res half-sizes of the appearance patch, search slack
+
+
+def _patch(g: np.ndarray, x: int, y: int, slack: int = 0) -> np.ndarray | None:
+    """Half-res patch around (x, y), grown by `slack` on every side; None if it leaves the frame."""
+    hw, hh = PATCH_HW + slack, PATCH_HH + slack
+    if x - hw < 0 or y - hh < 0 or x + hw + 1 > g.shape[1] or y + hh + 1 > g.shape[0]:
+        return None
+    return g[y - hh:y + hh + 1, x - hw:x + hw + 1].astype(np.float32)
+
+
+def _ncc(template: np.ndarray, g: np.ndarray, x: int, y: int) -> float:
+    """Best normalised correlation of `template` with the frame around (x, y), allowing a small shift."""
+    area = _patch(g, x, y, PATCH_SHIFT)
+    if area is None:
+        return -1.0
+    return float(cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED).max())
+
+
+def follow(frames: list[np.ndarray], start: int, last: Blob, direction: int, stop: int | None = None) -> dict[int, Blob]:
+    """Follow the rider from frame `start` (where `last` was found) one frame at a time.
+
+    `frames` are half-resolution gray. Returns {frame index: Blob} for the frames where the rider was
+    found, stopping after CONT_MAX_MISS frames without one, at the end of `frames`, or before `stop`.
+    A candidate must be a thin dark figure near the predicted position and not much wider than the
+    rider was: the kite and the carrier's gear are wider, and larger gear touches the frame edge.
+    """
+    H, W = frames[0].shape
+    pos = np.array([last.cx, last.cy])
+    vel = np.zeros(2)
+    w0, h0, miss, found = last.w, last.h, 0, {}
+    template = _patch(frames[start], int(pos[0] / 2), int(pos[1] / 2))
+    if template is None:
+        return found
+    i = start + direction
+    while 0 <= i < len(frames) and (stop is None or (i < stop if direction > 0 else i > stop)):
+        R = min(CONT_RADIUS_PX + CONT_RADIUS_GROW_PX * miss, CONT_RADIUS_MAX_PX)
+        pred = pos + 0.5 * vel
+        x0, x1 = int(max(0, (pred[0] - R) / 2)), int(min(W, (pred[0] + R) / 2))
+        y0, y1 = int(max(0, (pred[1] - R) / 2)), int(min(H, (pred[1] + R) / 2))
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            break
+        g = frames[i][max(0, y0 - 20):y1 + 20, max(0, x0 - 20):x1 + 20].astype(np.float32)
+        oy, ox = max(0, y0 - 20), max(0, x0 - 20)
+        r = np.max([_resp_map(g, ch) for ch in CONT_SCALES], axis=0)[y0 - oy:y1 - oy, x0 - ox:x1 - ox]
+        peaks = np.argwhere((r == cv2.dilate(r, np.ones((15, 15), np.uint8))) & (r > CONT_MIN_RESP))
+        best, best_s = None, 0.0
+        for yy, xx in peaks:
+            px, py = x0 + int(xx), y0 + int(yy)
+            d = float(np.hypot(2 * px - pred[0], 2 * py - pred[1]))
+            if d > R or px < 4 or py < 4 or px > W - 5 or py > H - 5:
+                continue
+            score = float(r[yy, xx]) / (1 + 2 * (d / R) ** 2)
+            if score <= max(best_s, CONT_MIN_RESP):
+                continue
+            wd = _dark_width(g, px - ox, py - oy, float(r[yy, xx]))
+            if wd is None or 2 * wd > CONT_MAX_WIDTH_GROWTH * w0 + 8:
+                continue
+            if _ncc(template, frames[i], px, py) < CONT_MIN_NCC:
+                continue
+            best_s, best = score, (px, py, 2 * wd, float(r[yy, xx]))
+        if best is None:
+            miss += 1
+            if miss > CONT_MAX_MISS:
+                break
+        else:
+            px, py, wd, resp = best
+            new = np.array([2.0 * px, 2.0 * py])
+            vel = 0.5 * vel + 0.5 * (new - pos) / (miss + 1)
+            pos, miss = new, 0
+            template = _patch(frames[i], px, py)
+            if template is None:
+                break
+            w0 = 0.7 * w0 + 0.3 * wd  # the height is not measured here: keep the strict one
+            found[i] = Blob(pos[0] - w0 / 2, pos[1] - h0 / 2, w0, h0, resp, 0.0, conf=0.5)
+        i += direction
+    return found
+
+
+def extend(frames: list[np.ndarray], chain: dict[int, Blob]) -> dict[int, Blob]:
+    """Strict detections {frame index: Blob} plus the followed frames before, between and after them."""
+    idx = sorted(chain)
+    if len(idx) < CONT_MIN_CHAIN:
+        return dict(chain)
+    out = dict(chain)
+    out.update(follow(frames, idx[-1], chain[idx[-1]], +1))
+    out.update(follow(frames, idx[0], chain[idx[0]], -1))
+    for a, b in zip(idx, idx[1:]):
+        if b - a <= DENSE_FACTOR:
+            continue
+        fwd = follow(frames, a, chain[a], +1, stop=b)
+        bwd = follow(frames, b, chain[b], -1, stop=a)
+        for i in range(a + 1, b):
+            f, g = fwd.get(i), bwd.get(i)
+            if f is not None and g is not None:
+                if np.hypot(f.cx - g.cx, f.cy - g.cy) <= CONT_AGREE_PX:
+                    out[i] = f
+            elif f is not None or g is not None:
+                out[i] = f or g  # one follower lost it: its own chain of evidence is still unbroken
+    return out
+
+
+def track_frames(frames: list[np.ndarray], ts: list[float]) -> list[tuple[float, Blob]]:
+    """The rider track in dense `frames` (half-res gray, DENSE_FACTOR per strict sample)."""
+    strict = [(i, frame_candidates(frames[i])) for i in range(0, len(frames), DENSE_FACTOR)]
+    picked = pick_track([(ts[i], c) for i, c in strict])
+    by_t = {round(ts[i], 3): i for i, _ in strict}
+    chain = {by_t[round(t, 3)]: b for t, b in picked}
+    full = extend(frames, chain)
+    # Report on the strict sampling grid only: callers count detections per strict sample.
+    return [(ts[i], full[i]) for i in sorted(full) if i % DENSE_FACTOR == 0 or i in chain]
+
+
 def locate(path: Path, t0: float, t1: float, fps: float = 5.0) -> list[tuple[float, float, float, float]]:
     """(t, cx, cy, size) per sampled frame where the rider was found, upright full-res pixels."""
-    frames = [(t, frame_candidates(g)) for t, g in decode(path, t0, t1, fps)]
-    return [(t, b.cx, b.cy, b.h) for t, b in pick_track(frames)]
+    dense = list(decode(path, t0, t1, fps * DENSE_FACTOR))
+    if not dense:
+        return []
+    ts, frames = [t for t, _ in dense], [g for _, g in dense]
+    return [(t, b.cx, b.cy, b.h) for t, b in track_frames(frames, ts)]
 
 
 # --- turning detections into a camera path ------------------------------------------------

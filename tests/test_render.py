@@ -254,6 +254,7 @@ def test_tracking_is_limited_to_the_jump_window_and_outside_detections_cannot_st
 
 
 def plan(monkeypatch, tmp_path, seg, times):
+    monkeypatch.setattr(render, "ZOOM_MIN_DETECTIONS", 10)  # these tests are about where the zoom goes, not the tuned threshold
     monkeypatch.setattr(render.track, "locate", lambda path, t0, t1, fps: [(t, 1000, 1500, 100) for t in times if t0 <= t <= t1])
     return render._zoom_plan(tmp_path / "A.MP4", seg, (2160, 3840), tmp_path / "z.txt")
 

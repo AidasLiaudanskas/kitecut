@@ -17,7 +17,7 @@ PREVIEW_SHORT_SIDE = 1080  # preview exists to make review renders fast: short s
 PREVIEW_BITRATE = "12M"  # about 60M scaled by the pixel ratio (1080p vs 2160p), rounded up
 PREVIEW_SCALE = f"scale='if(gt(iw,ih),-2,{PREVIEW_SHORT_SIDE})':'if(gt(iw,ih),{PREVIEW_SHORT_SIDE},-2)'"
 PREVIEW_DECODE = ["-hwaccel", "videotoolbox"]  # measured: 4K HEVC decode on the media engine, 7.2 s -> 5.6 s for a 12 s piece
-ZOOM_MIN_DETECTIONS = 10  # stray blobs must not steer the picture: wrong shots (hands, kite, spray) had 5 and 7, right ones 15+
+ZOOM_MIN_DETECTIONS = 15  # stray blobs must not steer the picture: a junk track (carrier's thumb, bar) had 12, real ones 27+
 ZOOM_LEAD_S = 2.0  # the rider is visible on the approach, so tracking starts this long before the label
 ZOOM_SAMPLE_FPS = 5.0  # tracker sampling rate
 ZOOM_PAD_S = 0.5  # the rider is still inside the crop just before/after the tracker has them
