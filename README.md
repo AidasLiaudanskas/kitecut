@@ -1,4 +1,4 @@
-# kitecut
+# kitecut 🪁
 
 Cut the boring parts out of GoPro kitesurfing footage and label the jumps.
 
