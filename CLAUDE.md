@@ -16,6 +16,7 @@ kitecut/
   classify.py    Haiku via the `claude` CLI, one sheet per call, cached per sheet.
   segments.py    Events -> padded, merged segments. labels.csv and segments.json I/O. Fusion rules
                  (ignored Haiku labels, crash confirmation, jump label overlays).
+  track.py       Finds a distant rider against the sky (OpenCV dark-blob heuristic) for the zoom.
   render.py      ffmpeg cut + concat. Stream copy, re-encode, burned-in labels.
   review.py      Local web page for rating events. The only code besides `analyze` that writes labels.csv.
   cli.py         analyze / cut / review / render. Orchestration only: no detection or cutting logic here.
@@ -67,6 +68,7 @@ clips -> frames -> classify ──┘        ^ the user edits this file
 | Which Haiku labels are trusted, crash confirmation | `segments.py` |
 | Label text, timing | `segments.py` (overlay building) |
 | Label look, font, position, encode settings | constants at the top of `render.py` |
+| Zoom on the filmed rider: when it applies, padding | `ZOOM_*` constants in `render.py`; detection in `track.py` |
 | A new CLI flag | `cli.py`, passing through to an existing library function |
 | A new event kind | `types.py` (kinds, default rating), then the module that emits it |
 
@@ -94,5 +96,6 @@ answers were approximate and should be spot-checked.
 
 - Using `audio.py` features in detection.
 - Verifying Haiku `jump_other` calls with denser frames or a crop.
-- Cropping in on a distant rider in third-person shots.
+- A tracker that follows the filmed rider for the whole jump: `track.py` finds them on 20-70% of
+  frames and loses them in front of cloud, at the horizon and in sun glare.
 - Producing the jump log from Garmin FIT files (done by a separate project).

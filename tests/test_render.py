@@ -162,3 +162,139 @@ def test_stream_copy_integration_two_segments(tmp_path):
     assert next(s for s in info["streams"] if s["codec_type"] == "video")["codec_tag_string"] == "hvc1"
     requested, gop = 4.0, 1.1
     assert requested - 0.1 <= float(info["format"]["duration"]) <= requested + 2 * gop
+
+
+# --- zoom: follow the filmed rider with a 2x crop ---------------------------------------------
+
+ZOOM = (Path("/t/z.txt"), 1080, 1920)
+OTHER = dict(reasons=["jump_other(surfr)"])
+
+
+def zoom_render(tmp_path, monkeypatch, seg, pts):
+    """Run render() with zoom and a faked tracker; returns (cut commands, tracker calls, command files)."""
+    (tmp_path / "A.MP4").write_bytes(b"x")
+    monkeypatch.setattr(render, "display_size", lambda p: (2160, 3840))
+    monkeypatch.setattr(render, "probe_duration", lambda p: 1.0)
+    calls, cmds, texts = [], [], []
+    monkeypatch.setattr(render.track, "locate", lambda *a: calls.append(a) or pts)
+    monkeypatch.setattr(render, "_run", lambda c: (cmds.append(c), [texts.append(Path(a.split("'")[1]).read_text())
+                                                                  for a in c if a.startswith("sendcmd")]))
+    monkeypatch.setattr(render.shutil, "rmtree", lambda *a, **k: None)
+    render.render([seg], tmp_path, tmp_path / "o" / "o.mp4", zoom=True)
+    return cmds[:-1], calls, texts
+
+
+def test_zoom_implies_preview_and_replaces_the_scale_with_a_crop():
+    # Zoomed and unzoomed pieces must both be 1080x1920 to concat, so zoom takes the preview path
+    # (hardware decode, 12M) with the moving crop in place of the scale.
+    s = " ".join(render.cut_cmd(Path("/src/A.MP4"), S(1.5, 3.7), Path("/o/p.mp4"), True, zoom=ZOOM))
+    assert "-vf sendcmd=f='/t/z.txt',crop=1080:1920:0:0" in s and "scale" not in s
+    assert "-hwaccel videotoolbox" in s and "-b:v 12M" in s and "hevc_videotoolbox" in s
+
+
+def test_zoom_none_leaves_every_command_unchanged():
+    # Without --zoom the existing renders must not change by a byte.
+    seg = Segment("A.MP4", 100.0, 110.0, overlays=[{"t0": 103.0, "t1": 106.0, "text": "x"}])
+    args = (Path("/src/A.MP4"), seg, Path("/o/p.mp4"), True, [Path("/t/l.png")], 200)
+    for kw in ({}, {"preview": True}):
+        assert render.cut_cmd(*args, **kw) == render.cut_cmd(*args, **kw, zoom=None)
+    assert "sendcmd" not in " ".join(render.cut_cmd(*args, preview=True))
+
+
+def test_zoom_crop_runs_before_the_labels_so_they_stay_on_the_1920_high_output():
+    seg = Segment("A.MP4", 100.0, 110.0, overlays=[{"t0": 103.0, "t1": 106.0, "text": "x"}])
+    cmd = render.cut_cmd(Path("/src/A.MP4"), seg, Path("/o/p.mp4"), True, [Path("/t/l.png")], 200, zoom=ZOOM)
+    graph = cmd[cmd.index("-filter_complex") + 1]
+    assert graph.startswith("[0:v:0]sendcmd=") and graph.index("crop=") < graph.index("overlay=")
+
+
+def test_sendcmd_uses_comma_form_and_piece_relative_times():
+    # A semicolon between the two commands ends the line and drops the second; the piece starts at 100 s of the
+    # clip (-ss before -i), so clip time 102.5 is 2.5 s into the piece.
+    text = render.zoom_commands([(102.5, 1080, 1920)], S(100, 110), (1080, 1920), (2160, 3840))
+    assert text == "2.5000 crop x 540, crop y 960;\n"
+
+
+def test_crop_path_is_clamped_inside_the_frame():
+    # A rider at the frame edge must not push the window outside it: crop would fail or show black.
+    text = render.zoom_commands([(0, 0, 0), (1, 2160, 3840)], S(0, 2), (1080, 1920), (2160, 3840))
+    assert text.splitlines() == ["0.0000 crop x 0, crop y 0;", "1.0000 crop x 1080, crop y 1920;"]
+
+
+def test_only_jump_other_segments_are_tracked(tmp_path, monkeypatch):
+    # First-person jumps film the camera carrier: there is no distant rider to follow, so no zoom and no tracking.
+    cmds, calls, _ = zoom_render(tmp_path, monkeypatch, S(0, 2), [(0, 1, 1)] * 9)
+    assert calls == [] and "sendcmd" not in " ".join(cmds[0]) and "scale=" in " ".join(cmds[0])
+
+
+def test_too_few_detections_fall_back_to_the_plain_preview(tmp_path, monkeypatch, capsys):
+    # A couple of stray blobs would steer the crop somewhere random; a wrong crop is worse than no zoom.
+    pts = [(0.2 * i, 1000, 1500, 100) for i in range(render.ZOOM_MIN_DETECTIONS - 1)]
+    cmds, calls, _ = zoom_render(tmp_path, monkeypatch, Segment("A.MP4", 0, 2, **OTHER), pts)
+    assert len(calls) == 1 and "sendcmd" not in " ".join(cmds[0]) and "scale=" in " ".join(cmds[0])
+    assert "not zoomed, only 4 detections out of 10 sampled frames" in capsys.readouterr().out
+
+
+def test_enough_detections_zoom_and_write_piece_relative_clamped_commands(tmp_path, monkeypatch, capsys):
+    pts = [(10 + 0.2 * i, 5, 3900, 100) for i in range(render.ZOOM_MIN_DETECTIONS)]
+    cmds, calls, texts = zoom_render(tmp_path, monkeypatch, Segment("A.MP4", 10, 12, **OTHER), pts)
+    assert calls[0][1:3] == (10, 12) and "crop=1080:1920:0:0" in " ".join(cmds[0])
+    assert texts[0].startswith("0.0000 crop x 0, crop y 1920;")  # time 10 s -> 0 s, clamped at the bottom-left
+    assert "zoomed 10.00-11.30, 5 detections out of 10 sampled frames" in capsys.readouterr().out
+
+
+def plan(monkeypatch, tmp_path, seg, times):
+    monkeypatch.setattr(render.track, "locate", lambda *a: [(t, 1000, 1500, 100) for t in times])
+    return render._zoom_plan(tmp_path / "A.MP4", seg, (2160, 3840), tmp_path / "z.txt")
+
+
+def spans(parts):
+    return [(p.start, p.end, z is not None) for p, z in parts]
+
+
+def test_picture_outside_the_tracked_span_is_plain_preview(tmp_path, monkeypatch):
+    # A crop held on empty sky or water before/after the rider is worse than no zoom: only the tracked span
+    # (padded by ZOOM_PAD_S, since the rider is still in the crop just outside it) is zoomed.
+    seg = Segment("A.MP4", 0, 20, **OTHER)
+    parts = plan(monkeypatch, tmp_path, seg, [5, 6, 7, 8, 9, 10, 11, 12])
+    assert spans(parts) == [(0, 4.5, False), (4.5, 12.5, True), (12.5, 20, False)]
+    assert [z for p, z in parts if z is None] and all("sendcmd" not in " ".join(
+        render.cut_cmd(Path("A"), p, Path("o"), True, zoom=z)) for p, z in parts if z is None)
+
+
+def test_sub_pieces_tile_the_segment_exactly(tmp_path, monkeypatch):
+    # Audio and the concat stay continuous only if the pieces cover the segment with no gap or overlap.
+    seg = Segment("A.MP4", 3.25, 17.8, **OTHER)
+    parts = plan(monkeypatch, tmp_path, seg, [6, 7, 8, 9, 10, 11])
+    assert parts[0][0].start == seg.start and parts[-1][0].end == seg.end
+    assert all(a[0].end == b[0].start for a, b in zip(parts, parts[1:]))
+
+
+def test_short_plain_leftovers_are_absorbed_into_the_zoom(tmp_path, monkeypatch):
+    # A plain piece under ZOOM_MIN_PLAIN_S would be a flash between two zoomed views: extend the zoom instead.
+    seg = Segment("A.MP4", 0, 12, **OTHER)
+    assert spans(plan(monkeypatch, tmp_path, seg, [0.8, 2, 3, 4, 11.2])) == [(0, 12, True)]
+    assert spans(plan(monkeypatch, tmp_path, seg, [2, 3, 4, 5, 11.2])) == [(0, 1.5, False), (1.5, 12, True)]
+
+
+def test_a_label_spanning_the_cut_is_in_both_pieces_with_piece_relative_times(tmp_path, monkeypatch):
+    # Label 8-16 s of the clip with cuts at 4.5 and 12.5 s: each piece shows it for its own part, so it is
+    # on screen continuously (same size and position, no gap, no double), and a label outside a piece is left out.
+    seg = Segment("A.MP4", 0, 20, overlays=[{"t0": 0.5, "t1": 2.0, "text": "early"}, {"t0": 8.0, "t1": 16.0, "text": "x"}], **OTHER)
+    pieces = [p for p, _ in plan(monkeypatch, tmp_path, seg, [5, 6, 7, 8, 9, 10, 11, 12])]
+    assert [[o["text"] for o in p.overlays] for p in pieces] == [["early"], ["x"], ["x"]]
+
+    def window(sub):
+        graph = " ".join(render.cut_cmd(Path("A"), sub, Path("o"), True, [Path("l.png")] * len(sub.overlays), 5))
+        return graph.split("between(t,")[1].split(")")[0]
+    assert [window(p) for p in pieces] == ["0.500,2.000", "3.500,11.500", "0.000,3.500"]
+
+
+def test_zoom_is_skipped_when_half_the_frame_is_not_the_preview_size(tmp_path, monkeypatch, capsys):
+    # A 1920x1080 source would crop to 960x540 while the preview is 1080 on the short side: mismatched pieces.
+    (tmp_path / "A.MP4").write_bytes(b"x")
+    monkeypatch.setattr(render, "display_size", lambda p: (1920, 1080))
+    monkeypatch.setattr(render.track, "locate", lambda *a: pytest.fail("tracker must not run"))
+    parts = render._zoom_plan(tmp_path / "A.MP4", Segment("A.MP4", 0, 2, **OTHER), (1920, 1080), tmp_path / "z.txt")
+    assert [z for _, z in parts] == [None]
+    assert "not zoomed" in capsys.readouterr().out

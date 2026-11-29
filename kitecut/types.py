@@ -23,7 +23,9 @@ Module entry points (signatures other modules and cli.py rely on)
 - review.serve(out_dir: Path, port: int = 8765) -> None      # blocking; rewrites labels.csv ratings
 - render.render(segments: list[Segment], source_dir: Path, out_path: Path,
                 min_rating: int = 1, reencode: bool = False, labels: bool = False,
-                preview: bool = False) -> Path
+                preview: bool = False, zoom: bool = False) -> Path
+- track.locate(path: Path, t0: float, t1: float, fps: float = 5.0) -> list[(t, cx, cy, size)]   # upright px
+- track.smooth(points, t0, t1, out_fps) -> list[(t, cx, cy)]
 
 File schemas
 - labels.csv   header: clip,t0,t1,kind,rating,source,utc,note     (one Event per row; user edits it)

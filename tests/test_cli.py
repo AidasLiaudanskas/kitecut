@@ -144,8 +144,8 @@ def test_render_takes_source_dir_from_clips_json(src, tmp_path, fakes, monkeypat
     run_analyze(src, out, "--no-vision")
     seen = {}
 
-    def fake_render(segs, source_dir, out_path, min_rating=1, reencode=False, labels=False, preview=False):
-        seen.update(source_dir=source_dir, out=out_path, min_rating=min_rating, n=len(segs), labels=labels, preview=preview)
+    def fake_render(segs, source_dir, out_path, min_rating=1, reencode=False, labels=False, preview=False, zoom=False):
+        seen.update(source_dir=source_dir, out=out_path, min_rating=min_rating, n=len(segs), labels=labels, preview=preview, zoom=zoom)
         return out_path
 
     monkeypatch.setattr(cli.render, "render", fake_render)
@@ -160,6 +160,9 @@ def test_render_takes_source_dir_from_clips_json(src, tmp_path, fakes, monkeypat
     assert seen["preview"] is False
     assert cli.main(["render", str(out / "segments.json"), "--preview"]) == 0
     assert seen["preview"] is True  # the flag must reach render, or the "fast" render silently stays 4K
+    assert seen["zoom"] is False
+    assert cli.main(["render", str(out / "segments.json"), "--zoom"]) == 0
+    assert seen["zoom"] is True  # the flag must reach render, or the rider is never followed
 
 
 def test_unconfirmed_crash_is_listed_at_rating_zero_and_cut_leaves_hand_edits_alone(src, tmp_path, fakes, monkeypatch):
