@@ -201,6 +201,64 @@ def test_each_segment_has_its_label_and_padding_clamped_to_the_clip(hl):
     assert b.overlays[0]["text"] == "6.5 m  5.0 s" and b.overlays[0]["t1"] <= 3.0
 
 
+def own_body(*keys, **kw):
+    """pick_body whose items may carry their own pre/post: keys are (clip, t0, kind) or (clip, t0, kind, {"pre":..})."""
+    return {"items": [{"clip": k[0], "t0": k[1], "kind": k[2], **(k[3] if len(k) > 3 else {})} for k in keys], **kw}
+
+
+def seg_spans(hl):
+    return [(s.start, s.end) for s in segments.read_segments_json(hl / "highlight" / "segments.json")]
+
+
+def test_own_padding_changes_only_that_items_segment(hl):
+    # A jump that needs a longer run-up must not stretch every other jump in the highlight.
+    review.save_pick(hl, pick_body(A1, A2, pre=2.0, post=1.5))
+    base = seg_spans(hl)
+    review.save_pick(hl, own_body((*A1, {"pre": 5.0, "post": 0.0}), A2, pre=2.0, post=1.5))
+    got = seg_spans(hl)
+    assert got[0] == (5.0, 14.0) and got[1] == base[1]
+
+
+def test_items_without_own_padding_follow_the_default_when_it_changes(hl):
+    # The boxes above the list are defaults: changing them must move exactly the items that have no value of their own.
+    body = lambda pre: own_body((*A1, {"post": 0.5}), A2, pre=pre, post=1.5)
+    review.save_pick(hl, body(2.0))
+    review.save_pick(hl, body(4.0))
+    (a0, a1), (b0, b1) = seg_spans(hl)
+    assert (a0, a1) == (6.0, 14.5)    # own post 0.5 kept, default pre 4 applied
+    assert (b0, b1) == (26.0, 35.5)   # no own values: default pre 4 and post 1.5
+    st = review.highlight_state(hl)["items"]
+    assert [(i["pre"], i["own_pre"], i["post"], i["own_post"]) for i in st] == [(4.0, False, 0.5, True), (4.0, False, 1.5, False)]
+
+
+def test_old_pick_json_without_own_padding_loads_unchanged(hl):
+    # A pick saved before per-item padding existed (the user has one) must keep its meaning and not grow new keys.
+    old = {"items": [{"clip": "A.MP4", "t0": 10.0, "kind": "jump_self"}], "pre": 3.0, "post": 1.0, "target": 45.0}
+    (hl / "highlight").mkdir()
+    (hl / "highlight" / "pick.json").write_text(json.dumps(old))
+    st = review.highlight_state(hl)
+    assert st["pick"] == old
+    assert (st["items"][0]["start"], st["items"][0]["end"]) == (7.0, 15.0)
+    assert not st["items"][0]["own_pre"] and not st["items"][0]["own_post"]
+
+
+@pytest.mark.parametrize("bad", [{"pre": -1}, {"post": 31}, {"pre": "2"}, {"post": True}, {"pre": None}])
+def test_out_of_range_own_padding_is_refused_and_nothing_is_written(hl, bad):
+    # Same limits as the default boxes: a typo must not become a 10-minute lead-in.
+    with pytest.raises(review.ReviewError):
+        review.save_pick(hl, own_body((*A1, bad)))
+    assert not (hl / "highlight").exists()
+
+
+def test_own_padding_survives_a_save_and_read_round_trip(hl):
+    # Reloading the page must show the values the user set, and only on the items that have them.
+    review.save_pick(hl, own_body((*A1, {"pre": 4.0}), A2, B1, pre=2.0, post=1.5))
+    got = review.read_pick(hl)["items"]
+    assert got[0]["pre"] == 4.0 and "post" not in got[0]
+    assert all("pre" not in i and "post" not in i for i in got[1:])
+    assert json.loads((hl / "highlight" / "pick.json").read_text())["items"] == got
+
+
 def test_a_vanished_event_is_dropped_not_a_crash(hl):
     # labels.csv is hand-edited and re-analysed; a stale pick must still load.
     review.save_pick(hl, pick_body(A1, A2))

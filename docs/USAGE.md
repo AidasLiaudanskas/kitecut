@@ -68,7 +68,8 @@ length (talking), first or third person, clip, time and rating. Clips filmed fro
 height and by airtime carry a badge.
 
 Click a card to play that jump on a loop, from the "before" seconds ahead of takeoff to the "after"
-seconds past landing (default 2.0 and 1.5 s). Add puts it in the highlight. The right-hand list is the
+seconds past landing (default 2.0 and 1.5 s). The before/after boxes above the list are defaults; each chosen
+item has its own before/after boxes (highlighted once set, with a reset) for a jump that needs more run-up or tail. Add puts it in the highlight. The right-hand list is the
 running order: drag items, or use the arrow buttons, or Alt+up/down on a focused item. It shows each
 item's length and the total against the target (default 60 s). "Start from top" fills it with the N
 highest jumps.

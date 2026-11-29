@@ -172,14 +172,17 @@ def _validate_pick(body: dict) -> dict:
             raise ReviewError("each item needs clip, t0, kind")
         if not isinstance(clip, str) or not isinstance(kind, str) or isinstance(t0, bool) or not isinstance(t0, (int, float)):
             raise ReviewError("each item needs clip, t0, kind")
-        keys.append({"clip": clip, "t0": float(t0), "kind": kind})
+        keys.append({"clip": clip, "t0": float(t0), "kind": kind,
+                     **{n: _number(it, n, 0, 0, MAX_PAD_S) for n in ("pre", "post") if n in it}})  # own padding, optional
     return {"items": keys, "pre": _number(body, "pre", DEFAULT_PRE, 0, MAX_PAD_S),
             "post": _number(body, "post", DEFAULT_POST, 0, MAX_PAD_S),
             "target": _number(body, "target", DEFAULT_TARGET, 1, MAX_TARGET_S)}
 
 
 def _resolve_pick(out_dir: Path, pick: dict) -> tuple[list[tuple], list[dict]]:
-    """[(Event, Segment)] in the picked order, and the picked keys that no longer resolve (dropped)."""
+    """[(Event, Segment, key)] in the picked order, and the picked keys that no longer resolve (dropped).
+
+    An item's own pre/post win over the pick's defaults."""
     _, clips = load_clips(out_dir)
     durations = {c: i["duration"] for c, i in clips.items()}
     utc_starts = {c: i.get("utc_start") for c, i in clips.items()}
@@ -187,19 +190,23 @@ def _resolve_pick(out_dir: Path, pick: dict) -> tuple[list[tuple], list[dict]]:
     kept, dropped, seen = [], [], set()
     for k in pick["items"]:
         e = next((e for e in pickable if (e.clip, e.kind) == (k["clip"], k["kind"]) and abs(e.t0 - k["t0"]) <= 0.005), None)
-        built = segments.build([e], durations, utc_starts, pick["pre"], pick["post"]) if e and e.clip in durations else []
+        built = segments.build([e], durations, utc_starts, k.get("pre", pick["pre"]), k.get("post", pick["post"])) \
+            if e and e.clip in durations else []
         if not built:
             dropped.append(k)
         elif id(e) not in seen:  # the same event twice would just repeat a clip
             seen.add(id(e))
-            kept.append((e, built[0]))
+            kept.append((e, built[0], k))
     return kept, dropped
 
 
 def _pick_state(pick: dict, kept: list[tuple], dropped: list[dict]) -> dict:
     items = [{"clip": e.clip, "t0": e.t0, "kind": e.kind, "start": round(s.start, 2), "end": round(s.end, 2),
-              "duration": round(s.end - s.start, 2)} for e, s in kept]
-    return {"pick": {**pick, "items": [{k: i[k] for k in ("clip", "t0", "kind")} for i in items]},
+              "duration": round(s.end - s.start, 2),
+              "pre": k.get("pre", pick["pre"]), "post": k.get("post", pick["post"]),
+              "own_pre": "pre" in k, "own_post": "post" in k} for e, s, k in kept]
+    saved = [{"clip": e.clip, "t0": e.t0, "kind": e.kind, **{n: k[n] for n in ("pre", "post") if n in k}} for e, _, k in kept]
+    return {"pick": {**pick, "items": saved},
             "items": items, "total": round(sum(i["duration"] for i in items), 2), "dropped": dropped}
 
 
@@ -228,7 +235,7 @@ def save_pick(out_dir: Path, body: dict) -> dict:
     state = _pick_state(pick, kept, dropped)
     d = out_dir / HIGHLIGHT_DIR
     _atomic_write(d / "pick.json", lambda t: t.write_text(json.dumps(state["pick"], indent=2) + "\n"))
-    _atomic_write(d / "segments.json", lambda t: segments.write_segments_json(t, [s for _, s in kept]))
+    _atomic_write(d / "segments.json", lambda t: segments.write_segments_json(t, [s for _, s, _ in kept]))
     return state
 
 
@@ -292,7 +299,7 @@ def start_render(out_dir: Path, job: RenderJob) -> dict:
     if not kept:
         raise ReviewError("the highlight is empty; add jumps first")
     source_dir, _ = load_clips(out_dir)
-    job.start([s for _, s in kept], source_dir, out_dir / HIGHLIGHT_DIR / "highlight.mp4")
+    job.start([s for _, s, _ in kept], source_dir, out_dir / HIGHLIGHT_DIR / "highlight.mp4")
     return {"started": True, "segments": len(kept)}
 
 
@@ -549,15 +556,18 @@ main{flex:1;display:flex;min-height:0}
 .b0{background:var(--r0)}.b1{background:var(--r1)}.b2{background:var(--r2)}.b3{background:var(--r3)}
 .card button{margin-top:4px}
 aside{width:400px;border-left:1px solid var(--line);display:flex;flex-direction:column;overflow-y:auto;padding:10px;gap:8px}
-#v,#rv{width:100%;height:30vh;background:#000;border-radius:6px}
+#v,#rv{flex:none;width:100%;height:30vh;background:#000;border-radius:6px}
 #rv{height:34vh}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 input[type=number]{width:62px;background:var(--bg);color:inherit;border:1px solid var(--line);border-radius:6px;padding:2px 4px;font:inherit}
 #bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden}
 #fill{height:100%;background:var(--r2)}
 #fill.over{background:var(--r1)}
-#chosen{list-style:none;margin:0;padding:0;min-height:90px;flex:1;overflow-y:auto;border:1px solid var(--line);border-radius:6px}
-#chosen li{display:flex;gap:6px;align-items:center;padding:4px 6px;border-bottom:1px solid var(--line);cursor:grab}
+#chosen{list-style:none;margin:0;padding:0;min-height:90px;flex:none;border:1px solid var(--line);border-radius:6px}
+#chosen li{display:flex;flex-wrap:wrap;gap:2px 6px;align-items:center;padding:4px 6px;border-bottom:1px solid var(--line);cursor:grab}
+#chosen .pp{flex:0 0 100%;display:flex;gap:6px;align-items:center;padding-left:18px;font-size:12px;color:var(--mut)}
+#chosen .pp input{width:52px;padding:0 3px;font-size:12px}
+#chosen .pp input.own{color:var(--r3);border-color:var(--r3);font-weight:700}
 #chosen li:focus{outline:2px solid var(--r3);outline-offset:-2px}
 #chosen li.over{border-top:3px solid var(--r3)}
 #chosen li .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -573,8 +583,8 @@ input[type=number]{width:62px;background:var(--bg);color:inherit;border:1px soli
 <main><div id="grid"></div>
 <aside>
 <video id="v" controls muted></video>
-<div class="row"><label>before <input id="pre" type="number" step="0.5" min="0" max="30"> s</label>
-<label>after <input id="post" type="number" step="0.5" min="0" max="30"> s</label>
+<div class="row"><label>default before <input id="pre" type="number" step="0.5" min="0" max="30"> s</label>
+<label>default after <input id="post" type="number" step="0.5" min="0" max="30"> s</label>
 <label>target <input id="target" type="number" step="5" min="1" max="3600"> s</label></div>
 <div class="row"><b id="total"></b><span class="mut" id="st"></span></div>
 <div id="bar"><div id="fill"></div></div>
@@ -589,7 +599,7 @@ input[type=number]{width:62px;background:var(--bg);color:inherit;border:1px soli
 </aside></main>
 <script>
 const $=id=>document.getElementById(id), v=$("v"), rv=$("rv");
-let cands=[],by=new Map(),pick={items:[],pre:2,post:1.5,target:60},dur=new Map(),sort="height",dir=-1,filt="all";
+let cands=[],by=new Map(),pick={items:[],pre:2,post:1.5,target:60},own={},dur=new Map(),sort="height",dir=-1,filt="all";
 let cur=null,seg=null,seq=0,chain=Promise.resolve(),dragFrom=null,rsrc=null,ranks={};
 const key=e=>`${e.clip}|${e.t0.toFixed(2)}|${e.kind}`;
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -598,8 +608,9 @@ const when=e=>e.utc?new Date(e.utc).toLocaleString([],{day:"numeric",month:"shor
 const SORTS={height:e=>e.height??-1,airtime:e=>e.airtime??-1,length:e=>e.length,rating:e=>e.rating,time:e=>e.utc||(e.clip+String(e.t0).padStart(8,"0"))};
 const err=m=>$("err").textContent=m||"";
 const stat=e=>e.height==null?`talking ${e.length.toFixed(1)} s`:`${e.height.toFixed(1)} m ${e.airtime.toFixed(1)} s`;
-function est(e){return Math.min(e.duration||1e9,e.t1+pick.post)-Math.max(0,e.t0-pick.pre)}
-function itemDur(k){return dur.has(k)?dur.get(k):est(by.get(k))}
+const eff=k=>({pre:own[k]?.pre??pick.pre,post:own[k]?.post??pick.post});
+function win(k){const e=by.get(k),p=pick.items.includes(k)?eff(k):pick;return{a:Math.max(0,e.t0-p.pre),b:Math.min(e.duration||1e9,e.t1+p.post)}}
+function itemDur(k){if(dur.has(k))return dur.get(k);const w=win(k);return w.b-w.a}
 function ranking(){ranks={};for(const f of ["height","airtime"]){cands.filter(e=>e.height!=null).sort((a,b)=>b[f]-a[f]).slice(0,3).forEach((e,i)=>(ranks[key(e)]??={})[f]=i+1)}}
 function bar(){const id=(n,t,fn)=>{$(n).innerHTML="";t.forEach(x=>{const b=document.createElement("button");b.className="chip"+(fn(x)?" on":"");
 b.textContent=x+(n=="sorts"&&x==sort?(dir<0?" ↓":" ↑"):"");b.onclick=()=>{n=="sorts"?(x==sort?dir=-dir:(sort=x,dir=x=="time"?1:-1)):filt=x;bar();grid()};$(n).append(b)})};
@@ -614,40 +625,51 @@ c.innerHTML=`<div class="th">${img}<span class="pills">${r.height?`<span class="
 <div class="mut">${e.person=="talking"?"talking":e.person+" person"}</div>${e.carrier=="other"?`<div class="mut">friend's camera</div>`:""}<div class="mut">${esc(e.clip)} ${fmt(e.t0)}</div><div class="mut">${when(e)}</div>
 <button>${i>=0?"Remove":"Add"}</button></div>`;
 c.onclick=ev=>{if(ev.target.tagName=="BUTTON"){toggle(k)}else{cur=k;preview(e);grid()}};g.append(c)})}
-function preview(e){const d=e.duration||1e9;seg={a:Math.max(0,e.t0-pick.pre),b:Math.min(d,e.t1+pick.post)};
+function preview(e){seg=win(key(e));
 const src="/video/"+encodeURIComponent(e.clip),go=()=>{v.currentTime=seg.a;v.play().catch(()=>{})};
 if(v.getAttribute("src")!==src){v.src=src;v.addEventListener("loadedmetadata",go,{once:true})}else go()}
 v.addEventListener("timeupdate",()=>{if(seg&&(v.currentTime>=seg.b||v.currentTime<seg.a-0.5))v.currentTime=seg.a});
-function toggle(k){const i=pick.items.indexOf(k);i>=0?pick.items.splice(i,1):pick.items.push(k);changed()}
+function toggle(k){const i=pick.items.indexOf(k);i>=0?(pick.items.splice(i,1),delete own[k]):pick.items.push(k);changed()}
 function move(i,j){if(j<0||j>=pick.items.length||i==j)return;const [k]=pick.items.splice(i,1);pick.items.splice(j,0,k);changed(k)}
 function changed(focus){save();chosen(focus);grid()}
 function chosen(focus){const ol=$("chosen");ol.innerHTML="";let total=0;
 pick.items.forEach((k,i)=>{const e=by.get(k),d=itemDur(k);total+=d;const li=document.createElement("li");li.draggable=true;li.tabIndex=0;li.dataset.k=k;
-li.innerHTML=`<b>${i+1}</b><span class="t">${stat(e)} <span class="mut">${esc(e.clip.replace(/\.MP4$/i,""))} ${fmt(e.t0)}</span></span><span class="mut">${d.toFixed(1)} s</span>
-<button title="move up">↑</button><button title="move down">↓</button><button title="remove">✕</button>`;
-const [up,dn,rm]=li.querySelectorAll("button");up.onclick=()=>move(i,i-1);dn.onclick=()=>move(i,i+1);rm.onclick=()=>toggle(k);
-li.onclick=ev=>{if(ev.target.tagName!="BUTTON"){cur=k;preview(e);grid()}};
-li.onkeydown=ev=>{if(ev.altKey&&ev.key=="ArrowUp"){ev.preventDefault();move(i,i-1)}else if(ev.altKey&&ev.key=="ArrowDown"){ev.preventDefault();move(i,i+1)}
+li.innerHTML=`<b>${i+1}</b><span class="t">${stat(e)} <span class="mut">${esc(e.clip.replace(/\.MP4$/i,""))} ${fmt(e.t0)}</span></span><span class="mut d"></span>
+<button title="move up">↑</button><button title="move down">↓</button><button title="remove">✕</button>
+<div class="pp">before <input type="number" step="0.5" min="0" max="30" data-f="pre"> after <input type="number" step="0.5" min="0" max="30" data-f="post"> s <button class="rs" title="back to the default before/after">reset</button></div>`;
+const [up,dn,rm,rs]=li.querySelectorAll("button");up.onclick=()=>move(i,i-1);dn.onclick=()=>move(i,i+1);rm.onclick=()=>toggle(k);
+rs.onclick=()=>{delete own[k];dur.delete(k);if(cur==k)seg={...seg,...win(k)};save();fill()};
+li.querySelectorAll("input").forEach(inp=>{const n=inp.dataset.f;
+inp.onfocus=()=>li.draggable=false;inp.onblur=()=>li.draggable=true;
+inp.onchange=()=>{const x=parseFloat(inp.value);if(!(x>=0&&x<=30)){inp.value=eff(k)[n];return}
+(own[k]??={})[n]=x;dur.delete(k);if(cur==k)seg={...seg,...win(k)};save();fill()}});
+li.onclick=ev=>{if(!["BUTTON","INPUT"].includes(ev.target.tagName)){cur=k;preview(e);grid()}};
+li.onkeydown=ev=>{if(ev.target.tagName=="INPUT")return;if(ev.altKey&&ev.key=="ArrowUp"){ev.preventDefault();move(i,i-1)}else if(ev.altKey&&ev.key=="ArrowDown"){ev.preventDefault();move(i,i+1)}
 else if(ev.key=="Delete"||ev.key=="Backspace"){ev.preventDefault();toggle(k)}};
 li.ondragstart=ev=>{dragFrom=i;ev.dataTransfer.effectAllowed="move";ev.dataTransfer.setData("text/plain",String(i))};
 li.ondragover=ev=>{ev.preventDefault();li.classList.add("over")};li.ondragleave=()=>li.classList.remove("over");
 li.ondrop=ev=>{ev.preventDefault();li.classList.remove("over");const f=dragFrom;dragFrom=null;if(f!==null)move(f,i)};
 ol.append(li)});
-if(focus){[...ol.children].find(li=>li.dataset.k==focus)?.focus()}
+fill();if(focus){[...ol.children].find(li=>li.dataset.k==focus)?.focus()}}
+function fill(){const ol=$("chosen");let total=0;  // refreshes lengths, inputs and total in place, so typing in a row is not interrupted
+pick.items.forEach((k,i)=>{const d=itemDur(k);total+=d;const li=ol.children[i];if(!li||li.dataset.k!=k)return;
+li.querySelector(".d").textContent=d.toFixed(1)+" s";
+li.querySelectorAll("input").forEach(inp=>{const n=inp.dataset.f;if(document.activeElement!==inp)inp.value=eff(k)[n];inp.classList.toggle("own",own[k]?.[n]!=null)});
+li.querySelector(".rs").hidden=!(own[k]&&(own[k].pre!=null||own[k].post!=null))});
 $("total").textContent=`${pick.items.length} items · ${total.toFixed(1)} s of ${pick.target} s`;
 const f=$("fill");f.style.width=Math.min(100,100*total/pick.target)+"%";f.className=total>pick.target?"over":""}
 function save(){const my=++seq;$("st").textContent="saving…";err();
-const body={items:pick.items.map(k=>{const e=by.get(k);return{clip:e.clip,t0:e.t0,kind:e.kind}}),pre:pick.pre,post:pick.post,target:pick.target};
+const body={items:pick.items.map(k=>{const e=by.get(k);return{clip:e.clip,t0:e.t0,kind:e.kind,...own[k]}}),pre:pick.pre,post:pick.post,target:pick.target};
 chain=chain.then(async()=>{const r=await fetch("/api/highlight/pick",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
 const j=await r.json();if(!r.ok)throw new Error(j.error);
-if(my===seq){dur=new Map(j.items.map(i=>[`${i.clip}|${i.t0.toFixed(2)}|${i.kind}`,i.duration]));$("st").textContent="saved";dropped(j.dropped);chosen()}})
+if(my===seq){dur=new Map(j.items.map(i=>[`${i.clip}|${i.t0.toFixed(2)}|${i.kind}`,i.duration]));$("st").textContent="saved";dropped(j.dropped);fill()}})
 .catch(x=>{$("st").textContent="not saved";err(x.message)})}
 function dropped(d){$("drop").textContent=d.length?`${d.length} picked item(s) no longer in labels.csv were dropped: ${d.map(k=>k.clip+" "+k.t0.toFixed(1)).join(", ")}`:""}
 function num(id,name,lo,hi){const el=$(id);el.value=pick[name];el.onchange=()=>{const n=parseFloat(el.value);
-if(!(n>=lo&&n<=hi)){el.value=pick[name];return}pick[name]=n;dur=new Map();if(cur&&seg){const e=by.get(cur);seg.a=Math.max(0,e.t0-pick.pre);seg.b=Math.min(e.duration||1e9,e.t1+pick.post)}changed()}}
-$("topn").onclick=()=>{const n=Math.max(1,Math.min(50,parseInt($("n").value)||6));
+if(!(n>=lo&&n<=hi)){el.value=pick[name];return}pick[name]=n;dur=new Map();if(cur&&seg)seg={...seg,...win(cur)};changed()}}
+$("topn").onclick=()=>{own={};const n=Math.max(1,Math.min(50,parseInt($("n").value)||6));
 pick.items=cands.filter(e=>e.height!=null).sort((a,b)=>b.height-a.height).slice(0,n).map(key);changed()};
-$("clear").onclick=()=>{pick.items=[];changed()};
+$("clear").onclick=()=>{pick.items=[];own={};changed()};
 $("go").onclick=async()=>{err();await chain;try{const r=await fetch("/api/highlight/render",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
 const j=await r.json();if(!r.ok)throw new Error(j.error);poll()}catch(x){err(x.message)}};
 async function poll(){let s;try{s=await (await fetch("/api/highlight/render")).json()}catch(x){setTimeout(poll,3000);return}
@@ -659,6 +681,7 @@ if(s.state=="running")setTimeout(poll,1500)}
 document.addEventListener("keydown",ev=>{if(ev.target.tagName=="INPUT")return;if(ev.key==" "){ev.preventDefault();v.paused?v.play():v.pause()}});
 fetch("/api/highlight").then(r=>r.json()).then(j=>{cands=j.candidates;cands.forEach(e=>by.set(key(e),e));ranking();
 pick={...j.pick,items:j.pick.items.map(i=>`${i.clip}|${i.t0.toFixed(2)}|${i.kind}`).filter(k=>by.has(k))};
+j.pick.items.forEach(i=>{const k=`${i.clip}|${i.t0.toFixed(2)}|${i.kind}`;if(by.has(k)&&(i.pre!=null||i.post!=null))own[k]={...i.pre!=null&&{pre:i.pre},...i.post!=null&&{post:i.post}}});
 dur=new Map(j.items.map(i=>[`${i.clip}|${i.t0.toFixed(2)}|${i.kind}`,i.duration]));
 num("pre","pre",0,30);num("post","post",0,30);num("target","target",1,3600);dropped(j.dropped);
 if(!j.exists)$("st").textContent="no pick yet";bar();grid();chosen();poll()});
