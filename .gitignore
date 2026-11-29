@@ -1,0 +1,7 @@
+out/
+.venv/
+__pycache__/
+.pytest_cache/
+.DS_Store
+# personal GPS tracks and jump logs: keep out of the public repo
+sessions/

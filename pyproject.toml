@@ -1,0 +1,19 @@
+[project]
+name = "kitecut"
+version = "0.1.0"
+description = "Cut the boring parts out of GoPro kite footage"
+requires-python = ">=3.12"
+dependencies = ["numpy", "pillow"]
+
+[project.scripts]
+kitecut = "kitecut.cli:main"
+
+[dependency-groups]
+dev = ["pytest"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
