@@ -28,10 +28,14 @@ uv run kitecut analyze "/path/to/clips" --out out/trip --jumps jumps.csv
 | `--pre`, `--post` | Seconds kept before and after each event. Default 3 and 4. |
 | `--merge-gap` | Segments closer than this are joined. Default 3. |
 
-How long it takes: telemetry is a few seconds per clip. Frame extraction is about 1 minute per
+How long it takes: telemetry is a few seconds per clip, and the audio step under a second per minute
+of footage. Frame extraction is about 1 minute per
 30 minutes of 4K footage. Haiku was about 11 minutes for 30 minutes of footage (306 calls, four at
 a time). Every Haiku result is cached, so an interrupted run resumes and a second run takes
 seconds.
+
+**Running `analyze` again into the same folder writes a fresh `labels.csv`: ratings and hand edits in the
+old one are lost.** Copy the file first, or analyze into a new `--out` folder.
 
 ### What lands in the output folder
 
@@ -141,7 +145,7 @@ uv run kitecut render out/trip/segments.json --min-rating 2
 | `--reencode` | Frame-exact cuts. About realtime on Apple silicon. |
 | `--labels` | Burn each jump's height and airtime into the picture. Implies `--reencode`. |
 | `--preview` | Fast review render: short side scaled to 1080 px (portrait 1080x1920), 12 Mbps. Implies `--reencode`; combines with `--labels`. |
-| `--zoom` | In third-person shots with a logged jump, follow the rider with a 2x crop (1080x1920 cut from the 2160x3840 frame, no upscaling) while the tracker has them, and show the full picture before and after. Implies `--preview`. Shots without a logged jump, or with fewer than 10 detections around it, are not zoomed. One line per segment says what happened. |
+| `--zoom` | In third-person shots with a logged jump, follow the rider with a 2x crop (1080x1920 cut from the 2160x3840 frame, no upscaling) while the tracker has them, and show the full picture before and after. Implies `--preview`. Shots without a logged jump, or with fewer than 15 detections around it, are not zoomed. One line per segment says what happened. |
 
 Without `--reencode` the video is stream-copied: lossless and finished in seconds, but each
 segment starts up to 1 second early because cuts can only begin on a keyframe.

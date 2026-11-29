@@ -45,6 +45,7 @@ uv run kitecut analyze "/path/to/clips" --out out/session --jumps jumps.csv
 #    out/session/labels.csv by hand, then rebuild
 uv run kitecut review out/session
 uv run kitecut cut out/session/labels.csv
+#    (running analyze again on the same folder resets labels.csv and your ratings)
 
 # 3. Render. Stream copy is near-instant; cuts start up to 1 s early (keyframe snap).
 uv run kitecut render out/session/segments.json --min-rating 2
@@ -74,7 +75,8 @@ and there is no airtime.
 
 `--jumps` takes a CSV whose first three columns are `utc_time,height_m,airtime_s`, with `utc_time`
 the takeoff moment in ISO 8601 UTC. Optional `takeoff_lat` and `takeoff_lon` columns enable the
-first-person / third-person split. Extra columns are ignored.
+first-person / third-person split. Extra columns are ignored. kitecut does not produce this file: export
+your jumps from your watch app, or write the three columns by hand.
 
 ## What to expect
 
